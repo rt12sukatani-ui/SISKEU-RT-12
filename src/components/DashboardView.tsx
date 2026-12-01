@@ -49,7 +49,7 @@ import {
   isOpeningBalanceTransaction,
   isResidentDuesCategory,
   isTransactionCancelledOrRejected,
-  isTransactionUpdated,
+  isTransactionResubmitted,
   normalizeFinancialAccount,
   previewPaymentPeriodCoverage,
 } from '../utils/format';
@@ -847,7 +847,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   !isSettledMonth &&
                   (txLedger?.status === 'kurang_bayar' || tx.status === 'kurang_bayar');
                 const isCancelled = tx.status === 'cancelled';
-                const hasPembaruan = isTransactionUpdated(tx);
+                const hasPembaruan = isTransactionResubmitted(tx);
                 return (
                   <div
                     key={tx.id}
@@ -891,6 +891,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               Pembaruan
                             </span>
                           )}
+                          {isCancelled && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 text-[10px] font-bold leading-none shrink-0">
+                              Batal
+                            </span>
+                          )}
                         </div>
                         <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate leading-tight">
                           {isInternalTransferCategory(tx.category)
@@ -898,7 +903,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 tx
                               )} · ${
                                 isCancelled
-                                  ? 'Dibatalkan'
+                                  ? 'Batal'
                                   : tx.category === 'pindah_buku_masuk'
                                   ? 'Penerimaan'
                                   : 'Pindah Buku Keluar'
@@ -907,7 +912,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 tx.category
                               )} · ${getTransactionPaymentMethodLabel(tx)} · ${
                                 isCancelled
-                                  ? 'Dibatalkan'
+                                  ? 'Batal'
                                   : tx.status === 'rejected'
                                   ? 'Ditolak'
                                   : tx.status === 'pending'

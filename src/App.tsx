@@ -3338,6 +3338,14 @@ export default function App() {
     return isTransactionOwnedByUser(tx, profile);
   };
 
+  // Temporary development helper: allow kas managers or transaction creator to permanently delete test records
+  const canCurrentUserDeleteTransaction = (tx: KasTransaction): boolean => {
+    if (!currentUser || !profile || tx.isOfflinePending) return false;
+    if (tx.category === 'saldo_awal') return false;
+    if (rbac.canManageKas && rbac.canManageKasIncomeAndVerify) return true;
+    return isTransactionOwnedByUser(tx, profile);
+  };
+
   const handleUpdateTransaction = async (
     tx: KasTransaction,
     updates: {
@@ -3516,7 +3524,7 @@ export default function App() {
 
       await refreshSpreadsheetData(conn, true);
       showToast(
-        'Pembaruan Transaksi Disimpan',
+        'Perubahan Transaksi Disimpan',
         `${updatedTx.title.slice(0, 60)} · ${formatRupiah(updatedTx.amount)}`
       );
     } catch (err) {
@@ -3604,8 +3612,8 @@ export default function App() {
       showToast(
         'Transaksi Dibatalkan',
         cancelledList.length > 1
-          ? `${cancelledList.length} catatan pindah buku terkait dibatalkan dan tetap tercatat di riwayat (Pembaruan).`
-          : `${tx.title.slice(0, 60)} dibatalkan dan tetap tercatat di riwayat. Anda dapat mengirim ulang transaksi ini.`
+          ? `${cancelledList.length} catatan pindah buku terkait diberi label Batal dan tetap tercatat di riwayat.`
+          : `${tx.title.slice(0, 60)} diberi label Batal dan tetap tercatat di riwayat. Anda dapat mengirim ulang transaksi ini.`
       );
     } catch (err) {
       if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
@@ -3795,6 +3803,79 @@ export default function App() {
       showToast(
         'Transaksi Dikirim Ulang (Pembaruan)',
         `${newTx.title.slice(0, 60)} · ${formatRupiah(newTx.amount)}`
+      );
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
+      else throw err;
+    } finally {
+      isMutatingRef.current = false;
+    }
+  };
+
+  // Temporary development action: permanently delete a transaction row from Google Sheets
+  const handleDeleteTransaction = async (
+    tx: KasTransaction,
+    pairedTransferTxId?: string
+  ) => {
+    if (!currentUser || !profile) return;
+    if (!canCurrentUserDeleteTransaction(tx)) {
+      throw new Error('Anda tidak memiliki izin untuk menghapus transaksi ini.');
+    }
+    const conn = requireActiveSheet();
+    if (!conn || !sheetInfo) return;
+
+    const idsToDelete: string[] = [tx.id];
+    if (pairedTransferTxId && pairedTransferTxId !== tx.id) {
+      const pairedTx = transactions.find((t) => t.id === pairedTransferTxId);
+      if (pairedTx && canCurrentUserDeleteTransaction(pairedTx)) {
+        idsToDelete.push(pairedTx.id);
+      }
+    }
+
+    isMutatingRef.current = true;
+    try {
+      await deleteSheetRowsByKey(conn, SHEET_TABS.TRANSACTIONS, idsToDelete);
+      const deletedSet = new Set(idsToDelete);
+      const nextTxs = transactions.filter((t) => !deletedSet.has(t.id));
+      setTransactions(nextTxs);
+
+      if (tx.type === 'income' && isResidentDuesCategory(tx.category)) {
+        const resident = residents.find(
+          (r) => r.uid === tx.residentUid || (r.registryId && r.registryId === tx.residentUid)
+        );
+        if (resident) {
+          const nowIso = new Date().toISOString();
+          const latestApprovedMonth = nextTxs
+            .filter(
+              (t) =>
+                isTransactionForResident(t, resident) &&
+                t.type === 'income' &&
+                isResidentDuesCategory(t.category) &&
+                t.status === 'approved'
+            )
+            .map((t) => t.billingMonth)
+            .sort()
+            .pop();
+          try {
+            await upsertSheetRowsByKey(conn, SHEET_TABS.USERS, [
+              userProfileToRow({
+                ...resident,
+                lastPaidMonth: latestApprovedMonth || '',
+                updatedAt: nowIso,
+              }),
+            ]);
+          } catch (userErr) {
+            if (userErr instanceof SheetsAuthExpiredError) throw userErr;
+          }
+        }
+      }
+
+      await refreshSpreadsheetData(conn, true);
+      showToast(
+        'Transaksi Dihapus Permanen',
+        idsToDelete.length > 1
+          ? `${idsToDelete.length} catatan pindah buku terkait berhasil dihapus permanen.`
+          : `${tx.title.slice(0, 60)} berhasil dihapus permanen.`
       );
     } catch (err) {
       if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
@@ -5580,6 +5661,7 @@ export default function App() {
                       onUpdateTransaction={handleUpdateTransaction}
                       onCancelTransaction={handleCancelTransaction}
                       onResubmitTransaction={handleResubmitTransaction}
+                      onDeleteTransaction={handleDeleteTransaction}
                     />
                   )}
 

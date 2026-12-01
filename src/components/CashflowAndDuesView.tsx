@@ -74,7 +74,7 @@ import {
   isTransactionCancelledOrRejected,
   isTransactionForResident,
   isTransactionOwnedByUser,
-  isTransactionUpdated,
+  isTransactionResubmitted,
   normalizeTransferAccount,
   parseNominalInput,
   previewPaymentPeriodCoverage,
@@ -213,6 +213,10 @@ interface CashflowAndDuesViewProps {
       status?: TransactionStatus;
     }
   ) => Promise<void>;
+  onDeleteTransaction?: (
+    tx: KasTransaction,
+    pairedTransferTxId?: string
+  ) => Promise<void>;
 }
 
 export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
@@ -245,6 +249,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   onUpdateTransaction,
   onCancelTransaction,
   onResubmitTransaction,
+  onDeleteTransaction,
 }) => {
   const canRecordIncomeOrVerify = canManageKas && (canManageKasIncomeAndVerify ?? true);
   const isExpenseTransferOnlyKas = canManageKas && !canRecordIncomeOrVerify;
@@ -806,12 +811,19 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const [cancelTxError, setCancelTxError] = useState<string | null>(null);
   const [cancellingTxBusy, setCancellingTxBusy] = useState(false);
 
+  // Temporary development permanent delete modal state
+  const [deletingTx, setDeletingTx] = useState<KasTransaction | null>(null);
+  const [deletePairedTransfer, setDeletePairedTransfer] = useState(true);
+  const [deleteTxError, setDeleteTxError] = useState<string | null>(null);
+  const [deletingTxBusy, setDeletingTxBusy] = useState(false);
+
   useBodyScrollLock(
     showDuesForm ||
       showAdminEntryForm ||
       Boolean(editingOpeningAccount) ||
       Boolean(editingTx) ||
       Boolean(cancellingTx) ||
+      Boolean(deletingTx) ||
       Boolean(previewImage) ||
       Boolean(rejectingTx)
   );
@@ -1373,7 +1385,17 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     return isTransactionOwnedByUser(tx, profile);
   };
 
-  const findPairedTransferTx = (tx: KasTransaction): KasTransaction | null => {
+  // Temporary development helper: allow kas managers or transaction creator to permanently delete test records
+  const canDeleteTransaction = (tx: KasTransaction): boolean => {
+    if (tx.isOfflinePending || tx.category === 'saldo_awal') return false;
+    if (canRecordIncomeOrVerify) return true;
+    return isTransactionOwnedByUser(tx, profile);
+  };
+
+  const findPairedTransferTx = (
+    tx: KasTransaction,
+    includeCancelled = false
+  ): KasTransaction | null => {
     if (!isInternalTransferCategory(tx.category)) return null;
     const oppositeCategory: TransactionCategory =
       tx.category === 'pindah_buku_masuk' ? 'pindah_buku_keluar' : 'pindah_buku_masuk';
@@ -1385,7 +1407,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         other.amount === tx.amount &&
         other.billingMonth === tx.billingMonth &&
         other.residentUid === tx.residentUid &&
-        other.status !== 'cancelled' &&
+        (includeCancelled || other.status !== 'cancelled') &&
         !other.isOfflinePending
     );
     if (candidates.length === 0) return null;
@@ -1517,6 +1539,32 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     }
   };
 
+  const openDeleteTransactionModal = (tx: KasTransaction) => {
+    setDeletingTx(tx);
+    setDeletePairedTransfer(true);
+    setDeleteTxError(null);
+  };
+
+  const handleConfirmDeleteTransaction = async () => {
+    if (!deletingTx || !onDeleteTransaction) return;
+    setDeleteTxError(null);
+    setDeletingTxBusy(true);
+    try {
+      const paired = findPairedTransferTx(deletingTx, true);
+      await onDeleteTransaction(
+        deletingTx,
+        deletePairedTransfer && paired && canDeleteTransaction(paired) ? paired.id : undefined
+      );
+      setDeletingTx(null);
+    } catch (err) {
+      setDeleteTxError(
+        err instanceof Error ? err.message : 'Gagal menghapus transaksi secara permanen.'
+      );
+    } finally {
+      setDeletingTxBusy(false);
+    }
+  };
+
   const getTxTimestampMs = (ts: unknown): number => {
     if (!ts) return Number.MAX_SAFE_INTEGER;
     if (
@@ -1593,8 +1641,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
 
     if (normalizedSearch) {
       const flowText = tx.type === 'income' ? 'penerimaan pemasukan masuk' : 'pengeluaran keluar';
-      const revText = `${isTransactionUpdated(tx) ? 'pembaruan' : ''} ${
-        tx.status === 'cancelled' ? 'dibatalkan' : ''
+      const revText = `${isTransactionResubmitted(tx) ? 'pembaruan' : ''} ${
+        tx.status === 'cancelled' ? 'batal dibatalkan' : ''
       }`;
       const hay = `${getTransactionDisplayTitle(tx)} ${tx.title} ${tx.residentName} ${tx.houseBlock} ${getCategoryLabel(tx.category)} ${getPaymentMethodLabel(tx.paymentMethod)} ${getTransactionPaymentMethodLabel(tx)} ${tx.notes || ''} ${flowText} ${revText}`.toLowerCase();
       return hay.includes(normalizedSearch);
@@ -5576,8 +5624,9 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
               const isIncome = tx.type === 'income';
               const isCancelled = tx.status === 'cancelled';
               const isCancelledOrRejected = isTransactionCancelledOrRejected(tx);
-              const hasPembaruan = isTransactionUpdated(tx);
+              const hasPembaruan = isTransactionResubmitted(tx);
               const isOwnedByCurrentUser = canModifyTransaction(tx);
+              const isDeletableByCurrentUser = canDeleteTransaction(tx);
               const isMonthlyDues = isIncome && isResidentDuesCategory(tx.category);
               const effectiveResident: ResidentPublic = residentMap.get(tx.residentUid) || {
                 uid: tx.residentUid,
@@ -5654,6 +5703,11 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             Pembaruan
                           </span>
                         )}
+                        {isCancelled && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 text-[10px] font-bold leading-none shrink-0">
+                            Batal
+                          </span>
+                        )}
                       </div>
                       <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                         {isInternalTransferCategory(tx.category)
@@ -5712,7 +5766,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     {(showPindahBukuBtn ||
                       tx.proofImageData ||
                       (isOwnedByCurrentUser &&
-                        (onUpdateTransaction || onCancelTransaction || onResubmitTransaction))) && (
+                        (onUpdateTransaction || onCancelTransaction || onResubmitTransaction)) ||
+                      (isDeletableByCurrentUser && onDeleteTransaction)) && (
                       <div className="flex flex-wrap items-center justify-end gap-1.5 self-end sm:self-center">
                         {showPindahBukuBtn && (
                           <button
@@ -5770,6 +5825,17 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             <span>Kirim Ulang</span>
                           </button>
                         )}
+                        {isDeletableByCurrentUser && onDeleteTransaction && (
+                          <button
+                            type="button"
+                            onClick={() => openDeleteTransactionModal(tx)}
+                            aria-label={`Hapus permanen transaksi ${getTransactionDisplayTitle(tx)}`}
+                            title="Hapus permanen (sementara untuk pengembangan)"
+                            className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:bg-red-50 hover:border-red-300 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:border-red-800 dark:hover:text-red-400 inline-flex items-center justify-center transition-colors cursor-pointer active:scale-[0.96] shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -5798,7 +5864,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                         }`}
                       >
                         {isCancelled
-                          ? 'Dibatalkan'
+                          ? 'Batal'
                           : tx.status === 'rejected'
                           ? 'Ditolak'
                           : tx.status === 'pending'
@@ -6123,9 +6189,11 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                       {editTxMode === 'resubmit' ? 'Kirim Ulang Transaksi' : 'Edit Transaksi'}
                     </h3>
-                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10px] font-bold leading-none shrink-0">
-                      Pembaruan
-                    </span>
+                    {editTxMode === 'resubmit' && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10px] font-bold leading-none shrink-0">
+                        Pembaruan
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     {editingTx.residentName} · {editingTx.houseBlock} ·{' '}
@@ -6150,7 +6218,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                 <div className="rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/80 p-3 text-xs text-sky-800 dark:text-sky-200 leading-relaxed">
                   {editTxMode === 'resubmit'
                     ? 'Transaksi sebelumnya tetap tercatat di riwayat. Transaksi kirim ulang ini akan ditambahkan dengan label Pembaruan di Kas & Iuran, Beranda, dan Laporan.'
-                    : 'Perubahan ini akan disimpan dengan label Pembaruan di Kas & Iuran, Beranda, dan Laporan.'}
+                    : 'Perubahan transaksi ini akan langsung diperbarui di Kas & Iuran, Beranda, dan Laporan.'}
                 </div>
 
                 {editTxError && (
@@ -6357,7 +6425,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                       ? 'Menyimpan...'
                       : editTxMode === 'resubmit'
                       ? 'Kirim Ulang Transaksi'
-                      : 'Simpan Pembaruan'}
+                      : 'Simpan Perubahan'}
                   </button>
                 </div>
               </form>
@@ -6391,9 +6459,9 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     Batalkan Transaksi?
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-                    Transaksi tidak dihapus dan tetap ditampilkan di riwayat dengan status{' '}
-                    <strong>Dibatalkan</strong> serta label <strong>Pembaruan</strong>. Anda dapat
-                    mengirim ulang transaksi ini setelah dibatalkan.
+                    Transaksi tidak dihapus dan tetap ditampilkan di riwayat dengan label{' '}
+                    <strong>Batal</strong>. Anda dapat mengirim ulang transaksi ini setelah
+                    dibatalkan.
                   </p>
                 </div>
               </div>
@@ -6463,6 +6531,95 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   className="min-h-[44px] px-5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
                 >
                   {cancellingTxBusy ? 'Membatalkan...' : 'Batalkan Transaksi'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Temporary Development Permanent Delete Confirmation Modal */}
+      {deletingTx && (() => {
+        const pairedTransfer = findPairedTransferTx(deletingTx, true);
+        const canAlsoDeletePaired = Boolean(pairedTransfer && canDeleteTransaction(pairedTransfer));
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi Hapus Permanen Transaksi"
+            onClick={() => !deletingTxBusy && setDeletingTx(null)}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-md w-full rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe space-y-4 shadow-2xl overflow-hidden touch-auto"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
+                    Hapus Permanen Transaksi?
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    Opsi ini aktif sementara untuk kepentingan pengembangan. Transaksi akan dihapus
+                    permanen dari riwayat dan Google Spreadsheet serta tidak dapat dikembalikan.
+                  </p>
+                </div>
+              </div>
+
+              {deleteTxError && (
+                <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
+                  {deleteTxError}
+                </div>
+              )}
+
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                  {getTransactionDisplayTitle(deletingTx)}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {deletingTx.residentName} · {deletingTx.houseBlock} ·{' '}
+                  {getPaymentMethodLabel(deletingTx.paymentMethod)}
+                </p>
+                <p className="text-sm font-mono-num font-bold text-slate-900 dark:text-slate-100 pt-0.5">
+                  {deletingTx.type === 'income' ? '+' : '-'}
+                  {formatRupiah(deletingTx.amount)}
+                </p>
+              </div>
+
+              {canAlsoDeletePaired && pairedTransfer && (
+                <label className="flex items-start gap-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={deletePairedTransfer}
+                    onChange={(e) => setDeletePairedTransfer(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-400 text-emerald-700 accent-emerald-700 shrink-0"
+                  />
+                  <span className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                    Hapus permanen juga pasangan pindah buku terkait:{' '}
+                    <strong>{getTransactionDisplayTitle(pairedTransfer)}</strong> (Akun{' '}
+                    {getPaymentMethodLabel(pairedTransfer.paymentMethod)}) agar saldo tetap seimbang.
+                  </span>
+                </label>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-1">
+                <CancelButton
+                  disabled={deletingTxBusy}
+                  onClick={() => setDeletingTx(null)}
+                  className="min-h-[44px] px-4 rounded-xl text-sm"
+                >
+                  Tutup
+                </CancelButton>
+                <button
+                  type="button"
+                  disabled={deletingTxBusy}
+                  onClick={() => void handleConfirmDeleteTransaction()}
+                  className="min-h-[44px] px-5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  {deletingTxBusy ? 'Menghapus...' : 'Hapus Permanen'}
                 </button>
               </div>
             </div>

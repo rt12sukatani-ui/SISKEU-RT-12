@@ -47,8 +47,16 @@ export function isTransactionCancelledOrRejected(tx: Pick<KasTransaction, 'statu
   return tx.status === 'rejected' || tx.status === 'cancelled';
 }
 
-export function isTransactionUpdated(tx: Pick<KasTransaction, 'revisionTag' | 'status'>): boolean {
-  return Boolean(tx.revisionTag) || tx.status === 'cancelled';
+export function isTransactionResubmitted(
+  tx: Pick<KasTransaction, 'revisionTag' | 'resubmittedFromId'>
+): boolean {
+  return tx.revisionTag === 'resubmitted' || Boolean(tx.resubmittedFromId);
+}
+
+export function isTransactionUpdated(
+  tx: Pick<KasTransaction, 'revisionTag' | 'resubmittedFromId' | 'status'>
+): boolean {
+  return Boolean(tx.revisionTag) || Boolean(tx.resubmittedFromId) || tx.status === 'cancelled';
 }
 
 export function isTransactionOwnedByUser(
@@ -550,11 +558,11 @@ export function downloadMonthlyReportCSV(
           : tx.status === 'kurang_bayar'
           ? 'Kurang Bayar'
           : tx.status === 'cancelled'
-          ? 'Dibatalkan'
+          ? 'Batal'
           : tx.status === 'rejected'
           ? 'Ditolak'
           : 'Menunggu';
-      return isTransactionUpdated(tx) ? `${baseStatus} (Pembaruan)` : baseStatus;
+      return isTransactionResubmitted(tx) ? `${baseStatus} (Pembaruan)` : baseStatus;
     })(),
   ]);
 

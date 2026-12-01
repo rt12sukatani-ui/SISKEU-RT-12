@@ -39,6 +39,7 @@ import {
   getTransactionPaymentMethodLabel,
   isInternalTransferCategory,
   isOpeningBalanceTransaction,
+  isTransactionResubmitted,
   isTransactionUpdated,
   LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS,
   normalizeCoordinatorAccountId,
@@ -529,8 +530,8 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
       }
       if (q) {
         const flowText = tx.type === 'income' ? 'penerimaan pemasukan masuk' : 'pengeluaran keluar';
-        const revText = `${isTransactionUpdated(tx) ? 'pembaruan' : ''} ${
-          tx.status === 'cancelled' ? 'dibatalkan' : ''
+        const revText = `${isTransactionResubmitted(tx) ? 'pembaruan' : ''} ${
+          tx.status === 'cancelled' ? 'batal dibatalkan' : ''
         }`;
         const hay = `${getTransactionDisplayTitle(tx)} ${tx.title} ${tx.residentName} ${tx.houseBlock} ${getCategoryLabel(
           tx.category
@@ -1092,7 +1093,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                     const isIncome = tx.type === 'income';
                     const isCancelled = tx.status === 'cancelled';
                     const isPending = tx.status === 'pending';
-                    const hasPembaruan = isTransactionUpdated(tx);
+                    const hasPembaruan = isTransactionResubmitted(tx);
                     return (
                       <tr
                         key={tx.id}
@@ -1124,7 +1125,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                             )}
                             {isCancelled && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 text-[10px] font-bold leading-none">
-                                Dibatalkan
+                                Batal
                               </span>
                             )}
                             {isPending && (
@@ -1172,7 +1173,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                 const isIncome = tx.type === 'income';
                 const isCancelled = tx.status === 'cancelled';
                 const isPending = tx.status === 'pending';
-                const hasPembaruan = isTransactionUpdated(tx);
+                const hasPembaruan = isTransactionResubmitted(tx);
                 return (
                   <div
                     key={tx.id}
@@ -1197,7 +1198,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                           )}
                           {isCancelled && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 text-[9.5px] font-bold leading-none">
-                              Dibatalkan
+                              Batal
                             </span>
                           )}
                           {isPending && (
