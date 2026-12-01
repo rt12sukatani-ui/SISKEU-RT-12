@@ -1,0 +1,35 @@
+﻿id;jenis;kelompok;nama_kategori;tampil_di_warga;aktif;urutan
+iuran_rt;pemasukan;RUTIN WAJIB;Iuran RT;ya;ya;1
+;pemasukan;RUTIN TERTENTU/SPESIFIK;;ya;ya;2
+iuran_17an_rt;pemasukan;RUTIN TERTENTU/SPESIFIK;Iuran 17an RT;ya;ya;3
+iuran_17an_rw;pemasukan;RUTIN TERTENTU/SPESIFIK;Iuran 17an RW;ya;ya;4
+iuran_pkk;pemasukan;RUTIN TERTENTU/SPESIFIK;Iuran PKK;ya;ya;5
+arisan;pemasukan;RUTIN TERTENTU/SPESIFIK;Arisan;ya;ya;6
+lain_lain;pemasukan;RUTIN TERTENTU/SPESIFIK;Lain-lain;ya;ya;7
+;pemasukan;NON-RUTIN;;tidak;ya;8
+bantuan_pemerintah;pemasukan;NON-RUTIN;Bantuan Pemerintah;tidak;ya;9
+sumbangan_donasi;pemasukan;NON-RUTIN;Sumbangan/Donasi;tidak;ya;10
+hasil_usaha_kemitraan;pemasukan;NON-RUTIN;Hasil Usaha/Kemitraan;tidak;ya;11
+pdl_bunga_bank;pemasukan;NON-RUTIN;Penerimaan Lainnya (Pdl): Bunga Bank;tidak;ya;12
+;pemasukan;RUTIN;;tidak;ya;13
+kebersihan_lingkungan;pemasukan;RUTIN;Kebersihan dan Lingkungan;tidak;ya;14
+keamanan_ketertiban;pengeluaran;RUTIN;Keamanan dan Ketertiban;tidak;ya;15
+konsumsi;pengeluaran;RUTIN;Konsumsi (Gula, Teh, Kopi);tidak;ya;16
+pdam;pengeluaran;RUTIN;PDAM;tidak;ya;17
+listrik;pengeluaran;RUTIN;Listrik;tidak;ya;18
+internet;pengeluaran;RUTIN;Internet;tidak;ya;19
+iuran_rw;pengeluaran;RUTIN;Iuran RW;tidak;ya;20
+pengeluaran_iuran_17an_rw;pengeluaran;RUTIN;Iuran 17an RW;tidak;ya;21
+inventaris;pengeluaran;RUTIN;Inventaris;tidak;ya;22
+fogging;pengeluaran;RUTIN;Fogging;tidak;ya;23
+;pengeluaran;INSIDENTIL;;tidak;ya;24
+perbaikan_joglo;pengeluaran;INSIDENTIL;Perbaikan Joglo;tidak;ya;25
+pemeliharaan_taman;pengeluaran;INSIDENTIL;Pemeliharaan Taman;tidak;ya;26
+pemeliharaan_taman_toga;pengeluaran;INSIDENTIL;Pemeliharan Taman Toga;tidak;ya;27
+perbaikan_balai_rt;pengeluaran;INSIDENTIL;Perbaikan Balai RT;tidak;ya;28
+;pengeluaran;PANITIA/KOORDINATOR;;tidak;ya;29
+panitia_dasolin;pengeluaran;PANITIA/KOORDINATOR;Dasolin;tidak;ya;30
+panitia_17an_rt;pengeluaran;PANITIA/KOORDINATOR;17an RT;tidak;ya;31
+panitia_17an_rw;pengeluaran;PANITIA/KOORDINATOR;17an RW;tidak;ya;32
+panitia_pkk;pengeluaran;PANITIA/KOORDINATOR;PKK;tidak;ya;33
+panitia_arisan;pengeluaran;PANITIA/KOORDINATOR;Arisan;tidak;ya;34

@@ -1,0 +1,6474 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Ban,
+  Banknote,
+  Camera,
+  Check,
+  Clock,
+  Copy,
+  CreditCard,
+  Eye,
+  HandCoins,
+  Image as ImageIcon,
+  Landmark,
+  Loader2,
+  Pencil,
+  Plus,
+  ReceiptText,
+  RotateCcw,
+  Search,
+  Trash2,
+  Users,
+  Wallet,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { compressProofImage } from '../lib/crypto';
+import type {
+  ActivityRecord,
+  CoordinatorAccountId,
+  FamilyStatus,
+  FinancialAccountId,
+  FinancialAccountRecord,
+  KasTransaction,
+  PaymentMethod,
+  ResidentPublic,
+  ResidentRegistryEntry,
+  RtSettings,
+  TransactionCategory,
+  TransactionCategoryRecord,
+  TransactionStatus,
+  TransactionType,
+  TransferAccountId,
+} from '../types';
+import {
+  addMonthsToYearMonth,
+  buildCategoryGroupsFromRecords,
+  calculatePeriodDuesTarget,
+  calculateResidentLedger,
+  computeFinancialAccountSummaries,
+  FAMILY_STATUS_LABELS,
+  formatMonthLabel,
+  formatNominalInput,
+  formatRupiah,
+  formatTimestamp,
+  getCategoryLabel,
+  getCurrentYearMonth,
+  getDefaultCategoryForAccount,
+  getOpeningBalanceRecordId,
+  getPaymentMethodLabel,
+  getRequiredTariff,
+  getResidentFamilyStatusForMonth,
+  getResidentMonthDuesSummary,
+  getResidentPaidMonthsCoverage,
+  getTransactionDisplayTitle,
+  getTransactionPaymentMethodLabel,
+  getTransferAccountMeta,
+  getTransferLegSpecs,
+  isCoordinatorAccountId,
+  isInternalTransferCategory,
+  isResidentDuesCategory,
+  isTransactionCancelledOrRejected,
+  isTransactionForResident,
+  isTransactionOwnedByUser,
+  isTransactionUpdated,
+  normalizeTransferAccount,
+  parseNominalInput,
+  previewPaymentPeriodCoverage,
+  TRANSACTION_CATEGORY_GROUPS,
+} from '../utils/format';
+import {
+  getCoordinatorActivityMeta,
+  isDuesExemptCoordinator,
+  isNonParticipantStatus,
+  isTransactionScopedToCoordinator,
+} from '../utils/rbac';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { CancelButton } from './CancelButton';
+import { DownwardSelect } from './DownwardSelect';
+
+interface CashflowAndDuesViewProps {
+  profile: ResidentPublic;
+  residents: ResidentPublic[];
+  registryEntries?: ResidentRegistryEntry[];
+  categories?: TransactionCategoryRecord[];
+  financialAccounts?: FinancialAccountRecord[];
+  activities?: ActivityRecord[];
+  isPengurus: boolean;
+  isBendahara?: boolean;
+  canManageKas: boolean;
+  canManageKasIncomeAndVerify?: boolean;
+  canEditOpeningBalance?: boolean;
+  assignedCoordinatorAccount?: CoordinatorAccountId | null;
+  isOnline: boolean;
+  rtSettings: RtSettings;
+  transactions: KasTransaction[];
+  openPaymentModalInitially?: boolean;
+  initialFilterTab?: 'all' | 'income' | 'pending' | 'kurang_bayar' | 'mine' | 'expense';
+  focusTransactionsKey?: number;
+  onCloseInitialPaymentModal?: () => void;
+  onSubmitDues: (data: {
+    category: TransactionCategory;
+    title: string;
+    amount: number;
+    billingMonth: string;
+    paymentMethod: PaymentMethod;
+    proofImageData: string;
+    notes: string;
+  }) => Promise<void>;
+  onSubmitDuesBatch?: (
+    items: Array<{
+      category: TransactionCategory;
+      title: string;
+      amount: number;
+      billingMonth: string;
+      paymentMethod: PaymentMethod;
+      proofImageData: string;
+      notes: string;
+    }>
+  ) => Promise<void>;
+  onAdminCreateTransaction: (data: {
+    type: 'income' | 'expense';
+    category: TransactionCategory;
+    title: string;
+    amount: number;
+    billingMonth: string;
+    paymentMethod: PaymentMethod;
+    proofImageData?: string;
+    notes: string;
+    residentUid?: string;
+    residentName?: string;
+    houseBlock?: string;
+    familyStatus?: FamilyStatus;
+    periodMonths?: number;
+  }) => Promise<void>;
+  onAdminCreateTransactionBatch?: (
+    items: Array<{
+      type: 'income' | 'expense';
+      category: TransactionCategory;
+      title: string;
+      amount: number;
+      billingMonth: string;
+      paymentMethod: PaymentMethod;
+      proofImageData?: string;
+      notes: string;
+      residentUid?: string;
+      residentName?: string;
+      houseBlock?: string;
+      familyStatus?: FamilyStatus;
+      periodMonths?: number;
+    }>
+  ) => Promise<void>;
+  onAdminTransferAccounts: (data: {
+    fromAccount: TransferAccountId;
+    toAccount: TransferAccountId;
+    amount: number;
+    billingMonth: string;
+    title: string;
+    notes: string;
+  }) => Promise<void>;
+  onAdminSetOpeningBalance: (data: {
+    accountId: TransferAccountId;
+    amount: number;
+    notes: string;
+  }) => Promise<void>;
+  onAdminVerifyTransaction: (
+    tx: KasTransaction,
+    decision: 'approved' | 'rejected',
+    rejectionReason?: string
+  ) => Promise<void>;
+  onUpdateTransaction?: (
+    tx: KasTransaction,
+    updates: {
+      type: TransactionType;
+      category: TransactionCategory;
+      title: string;
+      amount: number;
+      billingMonth: string;
+      paymentMethod: PaymentMethod;
+      notes: string;
+      proofImageData?: string;
+      status?: TransactionStatus;
+    }
+  ) => Promise<void>;
+  onCancelTransaction?: (
+    tx: KasTransaction,
+    cancelReason?: string,
+    pairedTransferTxId?: string
+  ) => Promise<void>;
+  onResubmitTransaction?: (
+    originalTx: KasTransaction,
+    updates: {
+      type: TransactionType;
+      category: TransactionCategory;
+      title: string;
+      amount: number;
+      billingMonth: string;
+      paymentMethod: PaymentMethod;
+      notes: string;
+      proofImageData?: string;
+      status?: TransactionStatus;
+    }
+  ) => Promise<void>;
+}
+
+export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
+  profile,
+  residents,
+  registryEntries = [],
+  categories = [],
+  financialAccounts = [],
+  activities = [],
+  isPengurus,
+  isBendahara = false,
+  canManageKas,
+  canManageKasIncomeAndVerify,
+  canEditOpeningBalance = false,
+  assignedCoordinatorAccount = null,
+  isOnline,
+  rtSettings,
+  transactions,
+  openPaymentModalInitially = false,
+  initialFilterTab = 'all',
+  focusTransactionsKey = 0,
+  onCloseInitialPaymentModal,
+  onSubmitDues,
+  onSubmitDuesBatch,
+  onAdminCreateTransaction,
+  onAdminCreateTransactionBatch,
+  onAdminTransferAccounts,
+  onAdminSetOpeningBalance,
+  onAdminVerifyTransaction,
+  onUpdateTransaction,
+  onCancelTransaction,
+  onResubmitTransaction,
+}) => {
+  const canRecordIncomeOrVerify = canManageKas && (canManageKasIncomeAndVerify ?? true);
+  const isExpenseTransferOnlyKas = canManageKas && !canRecordIncomeOrVerify;
+  const isDuesExemptSelf =
+    Boolean(assignedCoordinatorAccount) || isDuesExemptCoordinator(profile);
+  const currentMonth = getCurrentYearMonth();
+  const myDuesSummary = getResidentMonthDuesSummary(profile, transactions, currentMonth);
+  const myPaidCoverage = getResidentPaidMonthsCoverage(profile, transactions, currentMonth);
+  const myFamilyStatus = myDuesSummary.familyStatus;
+  const myRequiredTariff = myDuesSummary.tariff;
+
+  // Gabungkan database warga (registryEntries) & akun warga terdaftar (residents)
+  const residentDatabaseList = React.useMemo(() => {
+    const byKey = new Map<string, ResidentPublic>();
+    const seenResidentUids = new Set<string>();
+    const residentsByRegistryId = new Map<string, ResidentPublic>();
+    const residentsByNameBlock = new Map<string, ResidentPublic>();
+
+    for (const r of residents) {
+      if (r.registryId) residentsByRegistryId.set(r.registryId, r);
+      const nameKey = `${(r.displayName || '').trim().toLowerCase()}|${(r.houseBlock || '').trim().toLowerCase()}`;
+      if (nameKey !== '|') residentsByNameBlock.set(nameKey, r);
+    }
+
+    for (const entry of registryEntries) {
+      if (entry.verificationStatus === 'rejected') continue;
+      const nameKey = `${(entry.fullName || '').trim().toLowerCase()}|${(entry.houseBlock || '').trim().toLowerCase()}`;
+      const linkedResident =
+        (entry.claimedUid ? residents.find((r) => r.uid === entry.claimedUid) : undefined) ||
+        residentsByRegistryId.get(entry.registryId) ||
+        residentsByNameBlock.get(nameKey);
+
+      const effectiveUid = linkedResident?.uid || entry.claimedUid || entry.registryId;
+      if (linkedResident) seenResidentUids.add(linkedResident.uid);
+
+      byKey.set(effectiveUid, {
+        uid: effectiveUid,
+        registryId: entry.registryId,
+        displayName: linkedResident?.displayName || entry.fullName,
+        houseBlock: linkedResident?.houseBlock || entry.houseBlock,
+        residentStatus: linkedResident?.residentStatus || entry.residentStatus,
+        familyStatus: linkedResident?.familyStatus || entry.familyStatus || 'umum',
+        familyStatusLog: linkedResident?.familyStatusLog,
+        lastPaidMonth: linkedResident?.lastPaidMonth,
+        verificationStatus: entry.verificationStatus,
+        elderlyMode: linkedResident?.elderlyMode || false,
+        communityId: entry.communityId || 'warga_rt',
+        accountRole: linkedResident?.accountRole || entry.role,
+        pengurusPosition: linkedResident?.pengurusPosition || entry.pengurusPosition,
+      });
+    }
+
+    for (const r of residents) {
+      if (seenResidentUids.has(r.uid) || byKey.has(r.uid)) continue;
+      byKey.set(r.uid, r);
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => {
+      const blockCmp = (a.houseBlock || '').localeCompare(b.houseBlock || '', 'id', { numeric: true });
+      if (blockCmp !== 0) return blockCmp;
+      return (a.displayName || '').localeCompare(b.displayName || '', 'id');
+    });
+  }, [registryEntries, residents]);
+
+  const residentMap = React.useMemo(() => {
+    const map = new Map<string, ResidentPublic>();
+    for (const r of residentDatabaseList) {
+      map.set(r.uid, r);
+      if (r.registryId) map.set(r.registryId, r);
+    }
+    for (const r of residents) {
+      map.set(r.uid, r);
+      if (r.registryId) map.set(r.registryId, r);
+    }
+    return map;
+  }, [residentDatabaseList, residents]);
+
+  const duesParticipantResidentList = React.useMemo(
+    () => residentDatabaseList.filter((r) => !isDuesExemptCoordinator(r)),
+    [residentDatabaseList]
+  );
+
+  const defaultStartMonth = myPaidCoverage.isReferenceMonthPaid
+    ? myPaidCoverage.nextUnpaidMonth
+    : currentMonth;
+
+  const resolvedInitialTab =
+    (!isPengurus &&
+      (initialFilterTab === 'mine' || initialFilterTab === 'income' || initialFilterTab === 'expense')) ||
+    (isDuesExemptSelf && initialFilterTab === 'mine')
+      ? 'all'
+      : initialFilterTab;
+  const [filterTab, setFilterTab] = useState<
+    'all' | 'income' | 'pending' | 'kurang_bayar' | 'mine' | 'expense'
+  >(resolvedInitialTab);
+  const [filterAccount, setFilterAccount] = useState<'all' | TransferAccountId>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [copiedBank, setCopiedBank] = useState(false);
+  const [clickedAction, setClickedAction] = useState<'bayar' | 'catat' | 'copy' | 'kirim' | 'camera' | 'gallery' | 'simpan' | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+  const transactionsSectionRef = useRef<HTMLDivElement | null>(null);
+  const adminFormScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
+    };
+  }, []);
+
+  const triggerActionClick = (key: 'bayar' | 'catat' | 'copy' | 'kirim' | 'camera' | 'gallery' | 'simpan', callback: () => void) => {
+    setClickedAction(key);
+    if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
+    clickTimerRef.current = window.setTimeout(() => {
+      setClickedAction(null);
+    }, 450);
+    callback();
+  };
+
+  useEffect(() => {
+    const nextTab =
+      (!isPengurus &&
+        (initialFilterTab === 'mine' || initialFilterTab === 'income' || initialFilterTab === 'expense')) ||
+      (isDuesExemptSelf && initialFilterTab === 'mine')
+        ? 'all'
+        : initialFilterTab;
+    setFilterTab(nextTab);
+  }, [initialFilterTab, isPengurus, isDuesExemptSelf, focusTransactionsKey]);
+
+  useEffect(() => {
+    if (focusTransactionsKey > 0 && !openPaymentModalInitially) {
+      const timer = window.setTimeout(() => {
+        transactionsSectionRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+  }, [focusTransactionsKey, openPaymentModalInitially]);
+
+  const [showDuesForm, setShowDuesForm] = useState(
+    openPaymentModalInitially && !isDuesExemptSelf
+  );
+  const [showAdminEntryForm, setShowAdminEntryForm] = useState(false);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
+
+  // Resident dues submission form state (2 tabs: Tunggal & Pisah)
+  type DuesFormTab = 'tunggal' | 'pisah';
+  interface DuesFormDraft {
+    duesCategory: TransactionCategory;
+    billingMonth: string;
+    periodMonths: number;
+    amount: string;
+    paymentMethod: PaymentMethod;
+    proofImageData: string;
+    notes: string;
+  }
+  interface SplitDuesItem {
+    id: string;
+    category: TransactionCategory;
+    billingMonth: string;
+    periodMonths: number;
+    amount: string;
+    notes: string;
+  }
+  interface SplitDuesDraft {
+    paymentMethod: PaymentMethod;
+    proofImageData: string;
+    items: SplitDuesItem[];
+  }
+
+  const splitItemCounterRef = useRef(1);
+  const nextSplitItemId = () => {
+    splitItemCounterRef.current += 1;
+    return `split_cat_${splitItemCounterRef.current}`;
+  };
+
+  const createDuesDraft = (startMonth: string, nominalAmount?: number): DuesFormDraft => {
+    const resolvedAmount =
+      typeof nominalAmount === 'number'
+        ? nominalAmount
+        : calculatePeriodDuesTarget(profile, transactions, startMonth, 1).totalAmount;
+    return {
+      duesCategory: 'iuran_rt',
+      billingMonth: startMonth,
+      periodMonths: 1,
+      amount: formatNominalInput(resolvedAmount),
+      paymentMethod: 'transfer',
+      proofImageData: '',
+      notes: '',
+    };
+  };
+
+  const createSplitDuesItem = (
+    category: TransactionCategory,
+    startMonth: string,
+    nominalAmount?: number
+  ): SplitDuesItem => {
+    const isIuran = isResidentDuesCategory(category);
+    const resolvedAmount =
+      typeof nominalAmount === 'number'
+        ? formatNominalInput(nominalAmount)
+        : isIuran
+        ? formatNominalInput(calculatePeriodDuesTarget(profile, transactions, startMonth, 1).totalAmount)
+        : '';
+    return {
+      id: nextSplitItemId(),
+      category,
+      billingMonth: startMonth,
+      periodMonths: 1,
+      amount: resolvedAmount,
+      notes: '',
+    };
+  };
+
+  const createSplitDuesDraft = (startMonth: string, nominalAmount?: number): SplitDuesDraft => ({
+    paymentMethod: 'transfer',
+    proofImageData: '',
+    items: [createSplitDuesItem('iuran_rt', startMonth, nominalAmount)],
+  });
+
+  const [duesFormTab, setDuesFormTab] = useState<DuesFormTab>('tunggal');
+  const [tunggalDraft, setTunggalDraft] = useState<DuesFormDraft>(() =>
+    createDuesDraft(defaultStartMonth)
+  );
+  const [splitDuesDraft, setSplitDuesDraft] = useState<SplitDuesDraft>(() =>
+    createSplitDuesDraft(defaultStartMonth)
+  );
+
+  const duesCategory = tunggalDraft.duesCategory;
+  const billingMonth = tunggalDraft.billingMonth;
+  const periodMonths = tunggalDraft.periodMonths;
+  const amount = tunggalDraft.amount;
+  const paymentMethod = tunggalDraft.paymentMethod;
+  const proofImageData = tunggalDraft.proofImageData;
+  const notes = tunggalDraft.notes;
+
+  const updateTunggalDraft = (patch: Partial<DuesFormDraft>) => {
+    setTunggalDraft((prev) => ({ ...prev, ...patch }));
+  };
+
+  const resetAllDuesDrafts = (startMonth: string, nominalAmount?: number) => {
+    setTunggalDraft(createDuesDraft(startMonth, nominalAmount));
+    setSplitDuesDraft(createSplitDuesDraft(startMonth, nominalAmount));
+  };
+
+  const setDuesCategory = (val: TransactionCategory) => updateTunggalDraft({ duesCategory: val });
+  const setBillingMonth = (val: string) => updateTunggalDraft({ billingMonth: val });
+  const setPeriodMonths = (val: number) => updateTunggalDraft({ periodMonths: val });
+  const setAmount = (val: string) => updateTunggalDraft({ amount: val });
+  const setPaymentMethod = (val: PaymentMethod) => updateTunggalDraft({ paymentMethod: val });
+  const setProofImageData = (val: string) => updateTunggalDraft({ proofImageData: val });
+  const setNotes = (val: string) => updateTunggalDraft({ notes: val });
+
+  const isResidentIuranRt = isResidentDuesCategory(duesCategory);
+  const selectedMonthSummary = getResidentMonthDuesSummary(profile, transactions, billingMonth);
+  const periodTarget = calculatePeriodDuesTarget(profile, transactions, billingMonth, periodMonths);
+
+  const adminIncomeCategoryGroups = React.useMemo(
+    () => buildCategoryGroupsFromRecords(categories, 'income'),
+    [categories]
+  );
+
+  const adminExpenseCategoryGroups = React.useMemo(
+    () => buildCategoryGroupsFromRecords(categories, 'expense'),
+    [categories]
+  );
+
+  const isCoordinatorExpenseRestricted =
+    isExpenseTransferOnlyKas || Boolean(assignedCoordinatorAccount);
+
+  const effectiveAdminExpenseCategoryGroups = React.useMemo(() => {
+    if (!isCoordinatorExpenseRestricted) return adminExpenseCategoryGroups;
+    const kegiatanGroups = adminExpenseCategoryGroups
+      .map((group) => {
+        const isKegiatanGroup = group.groupLabel.trim().toUpperCase().includes('KEGIATAN');
+        const items = isKegiatanGroup
+          ? group.items
+          : group.items.filter((item) => String(item.id).startsWith('kegiatan_'));
+        return {
+          ...group,
+          items,
+        };
+      })
+      .filter((group) => group.items.length > 0);
+    if (kegiatanGroups.length > 0) return kegiatanGroups;
+    return TRANSACTION_CATEGORY_GROUPS.expense.filter((g) =>
+      g.groupLabel.trim().toUpperCase().includes('KEGIATAN')
+    );
+  }, [adminExpenseCategoryGroups, isCoordinatorExpenseRestricted]);
+
+  const residentPaymentCategoryGroups = React.useMemo(
+    () =>
+      buildCategoryGroupsFromRecords(categories, 'income', { residentOnly: true }).map(
+        (group) => ({
+          label: group.groupLabel,
+          options: group.items.map((item) => ({
+            value: item.id,
+            label: item.label,
+          })),
+        })
+      ),
+    [categories]
+  );
+
+  const handleAddSplitCategory = () => {
+    setFormError(null);
+    const allOptions = residentPaymentCategoryGroups.flatMap((g) => g.options);
+    const usedIds = new Set(splitDuesDraft.items.map((it) => it.category));
+    const nextOption =
+      allOptions.find((opt) => !usedIds.has(opt.value as TransactionCategory)) ||
+      allOptions.find((opt) => opt.value === 'pendapatan_lainnya') ||
+      allOptions[0];
+    const nextCategory = (nextOption?.value as TransactionCategory) || 'pendapatan_lainnya';
+    setSplitDuesDraft((prev) => ({
+      ...prev,
+      items: [...prev.items, createSplitDuesItem(nextCategory, defaultStartMonth)],
+    }));
+  };
+
+  const handleUpdateSplitItem = (itemId: string, patch: Partial<SplitDuesItem>) => {
+    setSplitDuesDraft((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => (item.id === itemId ? { ...item, ...patch } : item)),
+    }));
+  };
+
+  const handleRemoveSplitItem = (itemId: string) => {
+    setSplitDuesDraft((prev) => {
+      if (prev.items.length <= 1) return prev;
+      return {
+        ...prev,
+        items: prev.items.filter((item) => item.id !== itemId),
+      };
+    });
+  };
+
+  const splitGrandTotal = splitDuesDraft.items.reduce(
+    (sum, item) => sum + parseNominalInput(item.amount),
+    0
+  );
+  const splitHasIuranRt = splitDuesDraft.items.some((item) =>
+    isResidentDuesCategory(item.category)
+  );
+
+  useEffect(() => {
+    if (openPaymentModalInitially && !isDuesExemptSelf) {
+      const nextStart = myPaidCoverage.isReferenceMonthPaid
+        ? myPaidCoverage.nextUnpaidMonth
+        : currentMonth;
+      const nextTarget = calculatePeriodDuesTarget(profile, transactions, nextStart, 1);
+      setDuesFormTab('tunggal');
+      resetAllDuesDrafts(nextStart, nextTarget.totalAmount);
+      setShowDuesForm(true);
+    }
+  }, [openPaymentModalInitially, isDuesExemptSelf, myPaidCoverage.isReferenceMonthPaid, myPaidCoverage.nextUnpaidMonth, currentMonth, profile, transactions]);
+
+  useEffect(() => {
+    if (!showDuesForm) {
+      const nextTarget = calculatePeriodDuesTarget(profile, transactions, defaultStartMonth, 1);
+      setDuesFormTab('tunggal');
+      resetAllDuesDrafts(defaultStartMonth, nextTarget.totalAmount);
+    }
+  }, [defaultStartMonth, profile, transactions, showDuesForm]);
+
+  const paymentPreview = previewPaymentPeriodCoverage(
+    profile,
+    transactions,
+    billingMonth,
+    parseNominalInput(amount)
+  );
+
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  // Admin verification rejection modal & loading state
+  const [rejectingTx, setRejectingTx] = useState<KasTransaction | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [verifyingTxId, setVerifyingTxId] = useState<string | null>(null);
+
+  const handleVerifyTransaction = async (
+    tx: KasTransaction,
+    decision: 'approved' | 'rejected',
+    rejectionReason?: string
+  ) => {
+    if (verifyingTxId) return;
+    setVerifyingTxId(tx.id);
+    try {
+      await onAdminVerifyTransaction(tx, decision, rejectionReason);
+    } catch {
+      // Error feedback is already surfaced by the parent handler toast
+    } finally {
+      setVerifyingTxId((current) => (current === tx.id ? null : current));
+    }
+  };
+
+  // Admin cashflow entry form (income / expense / transfer)
+  const [adminType, setAdminType] = useState<'expense' | 'income' | 'transfer'>('expense');
+  const [adminIncomeMode, setAdminIncomeMode] = useState<DuesFormTab>('tunggal');
+  const [adminCategory, setAdminCategory] = useState<TransactionCategory>(
+    isCoordinatorExpenseRestricted ? 'kegiatan_biaya_pelaksanaan' : 'biaya_operasional'
+  );
+  const [adminResidentUid, setAdminResidentUid] = useState('');
+  const [adminPeriodMonths, setAdminPeriodMonths] = useState<number>(1);
+  const [adminTitle, setAdminTitle] = useState('');
+  const [titleManuallyEdited, setTitleManuallyEdited] = useState(false);
+  const [adminAmount, setAdminAmount] = useState('');
+  const [adminMonth, setAdminMonth] = useState(getCurrentYearMonth());
+  const [adminMethod, setAdminMethod] = useState<PaymentMethod>('tunai');
+  const [adminNotes, setAdminNotes] = useState('');
+  const [categoryManuallyEdited, setCategoryManuallyEdited] = useState(false);
+  const [accountManuallyEdited, setAccountManuallyEdited] = useState(false);
+
+  const createAdminSplitItem = (
+    category: TransactionCategory,
+    startMonth: string,
+    resident: ResidentPublic | null
+  ): SplitDuesItem => {
+    const isIuran = isResidentDuesCategory(category);
+    const resolvedAmount =
+      isIuran && resident
+        ? formatNominalInput(calculatePeriodDuesTarget(resident, transactions, startMonth, 1).totalAmount)
+        : '';
+    return {
+      id: nextSplitItemId(),
+      category,
+      billingMonth: startMonth,
+      periodMonths: 1,
+      amount: resolvedAmount,
+      notes: '',
+    };
+  };
+
+  const [adminSplitDraft, setAdminSplitDraft] = useState<{
+    proofImageData: string;
+    items: SplitDuesItem[];
+  }>(() => ({
+    proofImageData: '',
+    items: [createAdminSplitItem('iuran_rt', getCurrentYearMonth(), null)],
+  }));
+
+  const adminIncomeSelectGroups = React.useMemo(
+    () =>
+      adminIncomeCategoryGroups.map((group) => ({
+        label: group.groupLabel,
+        options: group.items.map((item) => ({
+          value: item.id,
+          label: item.label,
+        })),
+      })),
+    [adminIncomeCategoryGroups]
+  );
+
+  const resetAdminSplitDraft = (
+    resident: ResidentPublic | null = null,
+    startMonth: string = getCurrentYearMonth()
+  ) => {
+    setAdminSplitDraft({
+      proofImageData: '',
+      items: [createAdminSplitItem('iuran_rt', startMonth, resident)],
+    });
+  };
+
+  const adminSplitGrandTotal = adminSplitDraft.items.reduce(
+    (sum, item) => sum + parseNominalInput(item.amount),
+    0
+  );
+
+  useEffect(() => {
+    if (isCoordinatorExpenseRestricted && adminType === 'expense') {
+      const isValidCoordinatorExpenseCat = effectiveAdminExpenseCategoryGroups.some((g) =>
+        g.items.some((item) => item.id === adminCategory)
+      );
+      if (!isValidCoordinatorExpenseCat) {
+        const fallbackCat =
+          effectiveAdminExpenseCategoryGroups[0]?.items[0]?.id || 'kegiatan_biaya_pelaksanaan';
+        setAdminCategory(fallbackCat);
+      }
+    }
+  }, [isCoordinatorExpenseRestricted, adminType, adminCategory, effectiveAdminExpenseCategoryGroups]);
+
+  const isScopedCoordinator = Boolean(assignedCoordinatorAccount && !canRecordIncomeOrVerify);
+
+  const accountSummaries = computeFinancialAccountSummaries(
+    transactions,
+    financialAccounts,
+    activities
+  );
+  const allTransferAccountIds: TransferAccountId[] = [
+    ...accountSummaries.accounts.map((a) => a.meta.id),
+    ...accountSummaries.coordinatorAccounts.map((c) => c.meta.id),
+  ];
+
+  // Account transfer (Pindah Buku) source & target
+  // Koordinator: strictly 1-way from their own account -> Keu. RT
+  const [transferFrom, setTransferFrom] = useState<TransferAccountId>(
+    isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : 'keu_rt'
+  );
+  const [transferTo, setTransferTo] = useState<TransferAccountId>(
+    isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : 'pinjaman'
+  );
+  const [transferPaymentMethod, setTransferPaymentMethod] = useState<'transfer' | 'tunai'>('tunai');
+
+  useEffect(() => {
+    if (isScopedCoordinator && assignedCoordinatorAccount) {
+      if (transferFrom !== assignedCoordinatorAccount) {
+        setTransferFrom(assignedCoordinatorAccount);
+      }
+      if (transferTo !== 'keu_rt') {
+        setTransferTo('keu_rt');
+      }
+    } else {
+      const validIds = new Set<string>(allTransferAccountIds);
+      const nextFrom = validIds.has(transferFrom) ? transferFrom : 'keu_rt';
+      if (nextFrom !== transferFrom) {
+        setTransferFrom(nextFrom);
+      }
+      if (!validIds.has(transferTo) || transferTo === nextFrom) {
+        const fallbackTo = allTransferAccountIds.find((id) => id !== nextFrom) || 'pinjaman';
+        setTransferTo(fallbackTo);
+      }
+    }
+  }, [
+    isScopedCoordinator,
+    assignedCoordinatorAccount,
+    transferFrom,
+    transferTo,
+    financialAccounts,
+    activities,
+  ]);
+
+  // Opening balance (Saldo Awal) edit modal state
+  const [editingOpeningAccount, setEditingOpeningAccount] =
+    useState<TransferAccountId | null>(null);
+  const [openingAmount, setOpeningAmount] = useState('');
+  const [openingNotes, setOpeningNotes] = useState('');
+  const [openingError, setOpeningError] = useState<string | null>(null);
+  const [savingOpening, setSavingOpening] = useState(false);
+
+  // Transaction history edit, resubmit & cancel modal state
+  const [editingTx, setEditingTx] = useState<KasTransaction | null>(null);
+  const [editTxMode, setEditTxMode] = useState<'edit' | 'resubmit'>('edit');
+  const [editTxType, setEditTxType] = useState<TransactionType>('income');
+  const [editTxCategory, setEditTxCategory] = useState<TransactionCategory>('iuran_rt');
+  const [editTxTitle, setEditTxTitle] = useState('');
+  const [editTxAmount, setEditTxAmount] = useState('');
+  const [editTxBillingMonth, setEditTxBillingMonth] = useState(currentMonth);
+  const [editTxPaymentMethod, setEditTxPaymentMethod] = useState<PaymentMethod>('keu_rt');
+  const [editTxStatus, setEditTxStatus] = useState<TransactionStatus>('approved');
+  const [editTxNotes, setEditTxNotes] = useState('');
+  const [editTxProofImageData, setEditTxProofImageData] = useState('');
+  const [editTxError, setEditTxError] = useState<string | null>(null);
+  const [savingEditTx, setSavingEditTx] = useState(false);
+
+  const [cancellingTx, setCancellingTx] = useState<KasTransaction | null>(null);
+  const [cancelTxReason, setCancelTxReason] = useState('');
+  const [cancelPairedTransfer, setCancelPairedTransfer] = useState(true);
+  const [cancelTxError, setCancelTxError] = useState<string | null>(null);
+  const [cancellingTxBusy, setCancellingTxBusy] = useState(false);
+
+  useBodyScrollLock(
+    showDuesForm ||
+      showAdminEntryForm ||
+      Boolean(editingOpeningAccount) ||
+      Boolean(editingTx) ||
+      Boolean(cancellingTx) ||
+      Boolean(previewImage) ||
+      Boolean(rejectingTx)
+  );
+
+  const activeAccountMeta = getTransferAccountMeta(adminMethod);
+  const parsedAdminAmount = parseNominalInput(adminAmount);
+  const effectiveTransferFromAccount: TransferAccountId =
+    isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : transferFrom;
+  const effectiveTransferToAccount: TransferAccountId =
+    isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : transferTo;
+  const transferPreviewSpecs = getTransferLegSpecs(
+    effectiveTransferFromAccount,
+    effectiveTransferToAccount,
+    parsedAdminAmount
+  );
+
+  const isAdminIuranRt = adminType === 'income' && adminCategory === 'iuran_rt';
+  const selectedAdminResident = React.useMemo(
+    () => duesParticipantResidentList.find((r) => r.uid === adminResidentUid) || null,
+    [adminResidentUid, duesParticipantResidentList]
+  );
+  const adminDuesTarget = React.useMemo(
+    () =>
+      isAdminIuranRt && selectedAdminResident
+        ? calculatePeriodDuesTarget(
+            selectedAdminResident,
+            transactions,
+            adminMonth,
+            adminPeriodMonths
+          )
+        : null,
+    [adminMonth, adminPeriodMonths, isAdminIuranRt, selectedAdminResident, transactions]
+  );
+  const adminDuesPreview = React.useMemo(
+    () =>
+      isAdminIuranRt && selectedAdminResident
+        ? previewPaymentPeriodCoverage(
+            selectedAdminResident,
+            transactions,
+            adminMonth,
+            parsedAdminAmount
+          )
+        : null,
+    [adminMonth, isAdminIuranRt, parsedAdminAmount, selectedAdminResident, transactions]
+  );
+  const selectedAdminMonthSummary = React.useMemo(
+    () =>
+      isAdminIuranRt && selectedAdminResident
+        ? getResidentMonthDuesSummary(selectedAdminResident, transactions, adminMonth)
+        : null,
+    [adminMonth, isAdminIuranRt, selectedAdminResident, transactions]
+  );
+  const selectedAdminCoverage = React.useMemo(
+    () =>
+      isAdminIuranRt && selectedAdminResident
+        ? getResidentPaidMonthsCoverage(selectedAdminResident, transactions, adminMonth)
+        : null,
+    [adminMonth, isAdminIuranRt, selectedAdminResident, transactions]
+  );
+  const selectedAdminCurrentCoverage = React.useMemo(
+    () =>
+      isAdminIuranRt && selectedAdminResident
+        ? getResidentPaidMonthsCoverage(selectedAdminResident, transactions, currentMonth)
+        : null,
+    [currentMonth, isAdminIuranRt, selectedAdminResident, transactions]
+  );
+  const selectedAdminCurrentLedger = React.useMemo(
+    () =>
+      isAdminIuranRt && selectedAdminResident
+        ? calculateResidentLedger(selectedAdminResident, transactions, currentMonth)
+        : null,
+    [currentMonth, isAdminIuranRt, selectedAdminResident, transactions]
+  );
+  const selectedAdminTargetLedger = React.useMemo(
+    () =>
+      isAdminIuranRt && selectedAdminResident
+        ? calculateResidentLedger(selectedAdminResident, transactions, adminMonth)
+        : null,
+    [adminMonth, isAdminIuranRt, selectedAdminResident, transactions]
+  );
+  const LEGACY_ACTIVITY_CATEGORY_IDS = new Set([
+    'iuran_17an_rt',
+    'iuran_17an_rw',
+    'iuran_pkk',
+    'arisan',
+    'panitia_dasolin',
+    'panitia_17an_rt',
+    'panitia_17an_rw',
+    'panitia_pkk',
+    'panitia_arisan',
+  ]);
+
+  const isActivityIncomeCategory = (category: TransactionCategory): boolean => {
+    const cat = String(category || '');
+    if (!cat) return false;
+    if (cat.startsWith('keg_') || cat.startsWith('kegiatan_')) return true;
+    if (LEGACY_ACTIVITY_CATEGORY_IDS.has(cat)) return true;
+    if (activities.some((act) => act.categoryId === cat || act.accountId === cat)) {
+      return true;
+    }
+    return categories.some(
+      (c) =>
+        c.id === cat &&
+        c.type === 'income' &&
+        c.groupLabel.trim().toUpperCase().includes('KEGIATAN')
+    );
+  };
+
+  const isStatusTrackedIncomeCategory = (category: TransactionCategory): boolean =>
+    isResidentDuesCategory(category) || isActivityIncomeCategory(category);
+
+  const computeResidentCategoryHistory = (
+    resident: ResidentPublic,
+    category: TransactionCategory,
+    targetMonth: string
+  ) => {
+    const safeMonth = /^\d{4}-\d{2}$/.test(targetMonth) ? targetMonth : currentMonth;
+    const catTxs = transactions
+      .filter(
+        (t) =>
+          isTransactionForResident(t, resident) &&
+          t.type === 'income' &&
+          t.category === category &&
+          !isTransactionCancelledOrRejected(t)
+      )
+      .sort((a, b) => {
+        const monthCmp = (b.billingMonth || '').localeCompare(a.billingMonth || '');
+        if (monthCmp !== 0) return monthCmp;
+        return String(b.id).localeCompare(String(a.id));
+      });
+
+    const approvedTotal = catTxs
+      .filter((t) => t.status === 'approved' || t.status === 'kurang_bayar')
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const pendingTotal = catTxs
+      .filter((t) => t.status === 'pending')
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const monthTxs = catTxs.filter((t) => t.billingMonth === safeMonth);
+    const monthApprovedTotal = monthTxs
+      .filter((t) => t.status === 'approved' || t.status === 'kurang_bayar')
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const monthPendingTotal = monthTxs
+      .filter((t) => t.status === 'pending')
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const paidMonths = Array.from(
+      new Set(
+        catTxs
+          .map((t) => t.billingMonth)
+          .filter((m): m is string => /^\d{4}-\d{2}$/.test(m || ''))
+      )
+    ).sort((a, b) => b.localeCompare(a));
+
+    const paidMonthsSet = new Set(paidMonths);
+    let nextSuggestedMonth = safeMonth;
+    if (paidMonthsSet.has(nextSuggestedMonth)) {
+      let probe = addMonthsToYearMonth(nextSuggestedMonth, 1);
+      let guard = 0;
+      while (paidMonthsSet.has(probe) && guard < 24) {
+        probe = addMonthsToYearMonth(probe, 1);
+        guard += 1;
+      }
+      nextSuggestedMonth = probe;
+    }
+
+    return {
+      categoryLabel: getCategoryLabel(category),
+      totalCount: catTxs.length,
+      approvedTotal,
+      pendingTotal,
+      monthTxs,
+      monthApprovedTotal,
+      monthPendingTotal,
+      latestTx: catTxs[0] || null,
+      paidMonths,
+      isSelectedMonthPaid: monthTxs.length > 0,
+      nextSuggestedMonth,
+    };
+  };
+
+  const getSyncedSplitItemForResident = (
+    item: SplitDuesItem,
+    resident: ResidentPublic | null,
+    preferredMonth?: string
+  ): SplitDuesItem => {
+    const baseMonth =
+      preferredMonth && /^\d{4}-\d{2}$/.test(preferredMonth)
+        ? preferredMonth
+        : /^\d{4}-\d{2}$/.test(item.billingMonth)
+        ? item.billingMonth
+        : currentMonth;
+    if (!resident) {
+      return isResidentDuesCategory(item.category) ? { ...item, amount: '' } : item;
+    }
+    if (isResidentDuesCategory(item.category)) {
+      const coverage = getResidentPaidMonthsCoverage(resident, transactions, baseMonth);
+      const effectiveMonth =
+        coverage.isReferenceMonthPaid && coverage.nextUnpaidMonth
+          ? coverage.nextUnpaidMonth
+          : baseMonth;
+      const target = calculatePeriodDuesTarget(
+        resident,
+        transactions,
+        effectiveMonth,
+        item.periodMonths
+      );
+      return {
+        ...item,
+        billingMonth: effectiveMonth,
+        amount: formatNominalInput(target.totalAmount),
+      };
+    }
+    if (isActivityIncomeCategory(item.category)) {
+      const hist = computeResidentCategoryHistory(resident, item.category, baseMonth);
+      const effectiveMonth = hist.isSelectedMonthPaid ? hist.nextSuggestedMonth : baseMonth;
+      return {
+        ...item,
+        billingMonth: effectiveMonth,
+      };
+    }
+    return item;
+  };
+
+  const selectedResidentCategoryHistory = React.useMemo(() => {
+    if (
+      adminType !== 'income' ||
+      isAdminIuranRt ||
+      !isActivityIncomeCategory(adminCategory) ||
+      !selectedAdminResident
+    ) {
+      return null;
+    }
+    return computeResidentCategoryHistory(selectedAdminResident, adminCategory, adminMonth);
+  }, [
+    activities,
+    adminCategory,
+    adminMonth,
+    adminType,
+    categories,
+    currentMonth,
+    isAdminIuranRt,
+    selectedAdminResident,
+    transactions,
+  ]);
+
+  const buildAdminIuranTitle = (
+    resident: ResidentPublic | null,
+    startMonth: string,
+    monthsCount: number
+  ) => {
+    const endMonth = addMonthsToYearMonth(startMonth, Math.max(1, monthsCount) - 1);
+    const periodLabel =
+      monthsCount > 1
+        ? `Iuran RT ${monthsCount} Bulan (${formatMonthLabel(startMonth)} – ${formatMonthLabel(endMonth)})`
+        : `Iuran RT ${formatMonthLabel(startMonth)}`;
+    return resident ? `${periodLabel} · ${resident.displayName}` : periodLabel;
+  };
+
+  const applyIuranRtAutoFields = (
+    resident: ResidentPublic | null,
+    month: string,
+    monthsCount: number,
+    preserveManualTitle = titleManuallyEdited
+  ) => {
+    if (!resident) return;
+    const target = calculatePeriodDuesTarget(resident, transactions, month, monthsCount);
+    setAdminAmount(formatNominalInput(target.totalAmount));
+    if (!preserveManualTitle) {
+      setAdminTitle(buildAdminIuranTitle(resident, month, monthsCount));
+    }
+  };
+
+  const syncResidentIuranPayment = (
+    resident: ResidentPublic | null,
+    preferredMonth: string,
+    monthsCount: number,
+    preserveManualTitle = titleManuallyEdited
+  ) => {
+    if (!resident) return;
+    const baseMonth = /^\d{4}-\d{2}$/.test(preferredMonth) ? preferredMonth : currentMonth;
+    const coverage = getResidentPaidMonthsCoverage(resident, transactions, baseMonth);
+    const effectiveMonth =
+      coverage.isReferenceMonthPaid && coverage.nextUnpaidMonth
+        ? coverage.nextUnpaidMonth
+        : baseMonth;
+    setAdminMonth(effectiveMonth);
+    applyIuranRtAutoFields(resident, effectiveMonth, monthsCount, preserveManualTitle);
+  };
+
+  const syncResidentNonIuranPayment = (
+    resident: ResidentPublic | null,
+    category: TransactionCategory,
+    preferredMonth: string,
+    preserveManualTitle = titleManuallyEdited
+  ) => {
+    if (!resident) return;
+    const baseMonth = /^\d{4}-\d{2}$/.test(preferredMonth) ? preferredMonth : currentMonth;
+    const catTxs = transactions.filter(
+      (t) =>
+        isTransactionForResident(t, resident) &&
+        t.type === 'income' &&
+        t.category === category &&
+        !isTransactionCancelledOrRejected(t)
+    );
+    const paidMonthsSet = new Set(
+      catTxs
+        .map((t) => t.billingMonth)
+        .filter((m): m is string => /^\d{4}-\d{2}$/.test(m || ''))
+    );
+    let effectiveMonth = baseMonth;
+    if (paidMonthsSet.has(effectiveMonth)) {
+      let probe = addMonthsToYearMonth(effectiveMonth, 1);
+      let guard = 0;
+      while (paidMonthsSet.has(probe) && guard < 24) {
+        probe = addMonthsToYearMonth(probe, 1);
+        guard += 1;
+      }
+      effectiveMonth = probe;
+      setAdminMonth(effectiveMonth);
+    }
+    if (!preserveManualTitle) {
+      setAdminTitle(
+        `${getCategoryLabel(category)} ${formatMonthLabel(effectiveMonth)} · ${resident.displayName}`
+      );
+    }
+  };
+
+  const handleAddAdminSplitCategory = () => {
+    setFormError(null);
+    const allOptions = adminIncomeSelectGroups.flatMap((g) => g.options);
+    const usedIds = new Set(adminSplitDraft.items.map((it) => it.category));
+    const nextOption =
+      allOptions.find((opt) => !usedIds.has(opt.value as TransactionCategory)) ||
+      allOptions.find((opt) => opt.value === 'pendapatan_lainnya') ||
+      allOptions[0];
+    const nextCategory = (nextOption?.value as TransactionCategory) || 'pendapatan_lainnya';
+    const rawNewItem = createAdminSplitItem(
+      nextCategory,
+      adminMonth || currentMonth,
+      selectedAdminResident
+    );
+    const syncedNewItem = getSyncedSplitItemForResident(
+      rawNewItem,
+      selectedAdminResident,
+      currentMonth
+    );
+    setAdminSplitDraft((prev) => ({
+      ...prev,
+      items: [...prev.items, syncedNewItem],
+    }));
+  };
+
+  const handleUpdateAdminSplitItem = (itemId: string, patch: Partial<SplitDuesItem>) => {
+    setAdminSplitDraft((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => (item.id === itemId ? { ...item, ...patch } : item)),
+    }));
+  };
+
+  const handleRemoveAdminSplitItem = (itemId: string) => {
+    setAdminSplitDraft((prev) => {
+      if (prev.items.length <= 1) return prev;
+      return {
+        ...prev,
+        items: prev.items.filter((item) => item.id !== itemId),
+      };
+    });
+  };
+
+  const handleAdminSplitFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFormError(null);
+    try {
+      const compressed = await compressProofImage(file);
+      setAdminSplitDraft((prev) => ({ ...prev, proofImageData: compressed }));
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Gagal memproses foto bukti.');
+    }
+  };
+
+  const openAccountEntry = (accountId: TransferAccountId, type: 'income' | 'expense') => {
+    const effectiveType: 'income' | 'expense' =
+      isExpenseTransferOnlyKas && type === 'income' ? 'expense' : type;
+    setFormError(null);
+    setFormSuccess(null);
+    const nextCat: TransactionCategory =
+      isCoordinatorExpenseRestricted && effectiveType === 'expense'
+        ? effectiveAdminExpenseCategoryGroups[0]?.items[0]?.id || 'kegiatan_biaya_pelaksanaan'
+        : getDefaultCategoryForAccount(accountId, effectiveType);
+    setAdminMethod(isCoordinatorAccountId(accountId) ? 'tunai' : accountId);
+    setAdminType(effectiveType);
+    setAdminIncomeMode('tunggal');
+    setAdminCategory(nextCat);
+    setAdminResidentUid('');
+    setAdminPeriodMonths(1);
+    setAdminTitle('');
+    setAdminAmount('');
+    setAdminNotes('');
+    resetAdminSplitDraft(null, getCurrentYearMonth());
+    setTitleManuallyEdited(false);
+    setCategoryManuallyEdited(false);
+    setAccountManuallyEdited(true);
+    setShowDuesForm(false);
+    setShowAdminEntryForm(true);
+  };
+
+  const openOpeningBalanceModal = (accountId: TransferAccountId) => {
+    if (!canEditOpeningBalance) return;
+    const existing = transactions.find((t) => t.id === getOpeningBalanceRecordId(accountId));
+    const currentOpening = accountSummaries.allById[accountId]?.openingBalance || 0;
+    setEditingOpeningAccount(accountId);
+    setOpeningAmount(currentOpening > 0 ? formatNominalInput(currentOpening) : '');
+    setOpeningNotes(existing?.notes || '');
+    setOpeningError(null);
+  };
+
+  const handleOpeningBalanceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOpeningAccount || !canEditOpeningBalance) return;
+    setOpeningError(null);
+    const parsed = openingAmount.trim() === '' ? 0 : parseNominalInput(openingAmount);
+    if (Number.isNaN(parsed) || parsed < 0) {
+      setOpeningError('Masukkan nominal saldo awal yang valid (minimal Rp 0).');
+      return;
+    }
+    setSavingOpening(true);
+    try {
+      await onAdminSetOpeningBalance({
+        accountId: editingOpeningAccount,
+        amount: parsed,
+        notes: openingNotes.trim(),
+      });
+      setEditingOpeningAccount(null);
+    } catch (err) {
+      setOpeningError(
+        err instanceof Error ? err.message : 'Gagal menyimpan saldo awal akun keuangan.'
+      );
+    } finally {
+      setSavingOpening(false);
+    }
+  };
+
+  const openTransferModal = (defaultFrom: TransferAccountId = 'keu_rt') => {
+    setFormError(null);
+    setFormSuccess(null);
+    if (isScopedCoordinator && assignedCoordinatorAccount) {
+      setTransferFrom(assignedCoordinatorAccount);
+      setTransferTo('keu_rt');
+      setAdminMethod(assignedCoordinatorAccount);
+    } else {
+      const validFrom = accountSummaries.allById[defaultFrom] ? defaultFrom : 'keu_rt';
+      const defaultTo =
+        allTransferAccountIds.find((id) => id !== validFrom) || 'pinjaman';
+      setTransferFrom(validFrom);
+      setTransferTo(defaultTo);
+      setAdminMethod(validFrom);
+    }
+    setAdminType('transfer');
+    setAccountManuallyEdited(true);
+    setShowDuesForm(false);
+    setShowAdminEntryForm(true);
+  };
+
+  const findActivityForTransaction = (tx: KasTransaction): ActivityRecord | null => {
+    const cat = String(tx.category || '');
+    return (
+      activities.find(
+        (act) =>
+          act.categoryId === cat ||
+          act.accountId === cat ||
+          act.accountId === tx.paymentMethod
+      ) || null
+    );
+  };
+
+  const isActivityCategoryTransaction = (tx: KasTransaction): boolean => {
+    if (
+      tx.status !== 'approved' ||
+      isInternalTransferCategory(tx.category) ||
+      tx.category === 'saldo_awal'
+    ) {
+      return false;
+    }
+    const cat = String(tx.category || '');
+    if (cat.startsWith('keg_') || cat.startsWith('kegiatan_')) return true;
+    if (LEGACY_ACTIVITY_CATEGORY_IDS.has(cat)) return true;
+    if (activities.some((act) => act.categoryId === cat || act.accountId === cat)) {
+      return true;
+    }
+    const catRec = categories.find((c) => c.id === cat);
+    if (catRec && (catRec.groupLabel || '').toUpperCase().includes('KEGIATAN')) {
+      return true;
+    }
+    return false;
+  };
+
+  const openTransferModalFromTransaction = (
+    tx: KasTransaction,
+    matchedActivity: ActivityRecord | null
+  ) => {
+    setFormError(null);
+    setFormSuccess(null);
+    const defaultFrom: TransferAccountId = accountSummaries.allById['keu_rt']
+      ? 'keu_rt'
+      : allTransferAccountIds[0] || 'keu_rt';
+    const preferredTo: TransferAccountId =
+      matchedActivity &&
+      accountSummaries.allById[matchedActivity.accountId] &&
+      matchedActivity.accountId !== defaultFrom
+        ? matchedActivity.accountId
+        : accountSummaries.coordinatorAccounts.find((c) => c.meta.id !== defaultFrom)?.meta.id ||
+          allTransferAccountIds.find((id) => id !== defaultFrom) ||
+          'pinjaman';
+    setTransferFrom(defaultFrom);
+    setTransferTo(preferredTo);
+    setTransferPaymentMethod(
+      tx.paymentMethod === 'transfer' || tx.paymentMethod === 'bank' ? 'transfer' : 'tunai'
+    );
+    setAdminMethod(defaultFrom);
+    setAdminAmount(tx.amount > 0 ? formatNominalInput(tx.amount) : '');
+    setAdminMonth(tx.billingMonth || currentMonth);
+    setAdminNotes(
+      `Pindah buku ${getCategoryLabel(tx.category)}${
+        tx.residentName ? ` (${tx.residentName}${tx.houseBlock ? ` · ${tx.houseBlock}` : ''})` : ''
+      }`
+    );
+    setAdminTitle('');
+    setTitleManuallyEdited(false);
+    setAdminType('transfer');
+    setAccountManuallyEdited(true);
+    setShowDuesForm(false);
+    setShowAdminEntryForm(true);
+  };
+
+  const renderAccountIcon = (id: TransferAccountId, className = 'w-4 h-4') => {
+    const meta = getTransferAccountMeta(id);
+    if (meta.kind === 'coordinator') {
+      return <Users className={className} />;
+    }
+    if (id === 'keu_rt') {
+      return <Landmark className={className} />;
+    }
+    if (id === 'pinjaman' || meta.kind === 'receivable') {
+      return <HandCoins className={className} />;
+    }
+    if (meta.kind === 'liability') {
+      return <ReceiptText className={className} />;
+    }
+    if (meta.kind === 'credit') {
+      return <CreditCard className={className} />;
+    }
+    return <Banknote className={className} />;
+  };
+
+  const canModifyTransaction = (tx: KasTransaction): boolean => {
+    return isTransactionOwnedByUser(tx, profile);
+  };
+
+  const findPairedTransferTx = (tx: KasTransaction): KasTransaction | null => {
+    if (!isInternalTransferCategory(tx.category)) return null;
+    const oppositeCategory: TransactionCategory =
+      tx.category === 'pindah_buku_masuk' ? 'pindah_buku_keluar' : 'pindah_buku_masuk';
+    const txTime = typeof tx.createdAt === 'string' ? Date.parse(tx.createdAt) : NaN;
+    const candidates = transactions.filter(
+      (other) =>
+        other.id !== tx.id &&
+        other.category === oppositeCategory &&
+        other.amount === tx.amount &&
+        other.billingMonth === tx.billingMonth &&
+        other.residentUid === tx.residentUid &&
+        other.status !== 'cancelled' &&
+        !other.isOfflinePending
+    );
+    if (candidates.length === 0) return null;
+    if (!Number.isNaN(txTime)) {
+      const sorted = candidates
+        .map((c) => ({
+          tx: c,
+          diff: Math.abs(
+            (typeof c.createdAt === 'string' ? Date.parse(c.createdAt) : NaN) - txTime
+          ),
+        }))
+        .filter((item) => !Number.isNaN(item.diff) && item.diff <= 15000)
+        .sort((a, b) => a.diff - b.diff);
+      return sorted[0]?.tx || null;
+    }
+    return null;
+  };
+
+  const openEditTransactionModal = (tx: KasTransaction, mode: 'edit' | 'resubmit' = 'edit') => {
+    setEditingTx(tx);
+    setEditTxMode(mode);
+    setEditTxType(tx.type);
+    setEditTxCategory(tx.category);
+    setEditTxTitle(tx.title || getTransactionDisplayTitle(tx));
+    setEditTxAmount(formatNominalInput(tx.amount));
+    setEditTxBillingMonth(tx.billingMonth || currentMonth);
+    setEditTxPaymentMethod(tx.paymentMethod || 'tunai');
+    setEditTxStatus(
+      mode === 'resubmit'
+        ? canRecordIncomeOrVerify
+          ? 'approved'
+          : tx.type === 'income'
+          ? 'pending'
+          : 'approved'
+        : tx.status
+    );
+    setEditTxNotes(tx.notes || '');
+    setEditTxProofImageData(tx.proofImageData || '');
+    setEditTxError(null);
+  };
+
+  const handleEditTxProofChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setEditTxError(null);
+    try {
+      const compressed = await compressProofImage(file);
+      setEditTxProofImageData(compressed);
+    } catch (err) {
+      setEditTxError(err instanceof Error ? err.message : 'Gagal memproses foto bukti.');
+    }
+  };
+
+  const handleEditTransactionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTx) return;
+    if (editTxMode === 'resubmit' && !onResubmitTransaction) return;
+    if (editTxMode === 'edit' && !onUpdateTransaction) return;
+    setEditTxError(null);
+
+    const parsedAmount = parseNominalInput(editTxAmount);
+    if (!parsedAmount || parsedAmount <= 0) {
+      setEditTxError('Nominal transaksi harus lebih dari Rp 0.');
+      return;
+    }
+    if (!editTxTitle.trim()) {
+      setEditTxError('Nama atau keterangan transaksi wajib diisi.');
+      return;
+    }
+
+    setSavingEditTx(true);
+    try {
+      const payload = {
+        type: editTxType,
+        category: editTxCategory,
+        title: editTxTitle.trim(),
+        amount: parsedAmount,
+        billingMonth: editTxBillingMonth || currentMonth,
+        paymentMethod: editTxPaymentMethod,
+        notes: editTxNotes.trim(),
+        proofImageData: editTxProofImageData,
+        status: canRecordIncomeOrVerify ? editTxStatus : editingTx.status,
+      };
+      if (editTxMode === 'resubmit' && onResubmitTransaction) {
+        await onResubmitTransaction(editingTx, payload);
+      } else if (onUpdateTransaction) {
+        await onUpdateTransaction(editingTx, payload);
+      }
+      setEditingTx(null);
+    } catch (err) {
+      setEditTxError(
+        err instanceof Error
+          ? err.message
+          : editTxMode === 'resubmit'
+          ? 'Gagal mengirim ulang transaksi.'
+          : 'Gagal memperbarui transaksi.'
+      );
+    } finally {
+      setSavingEditTx(false);
+    }
+  };
+
+  const openCancelTransactionModal = (tx: KasTransaction) => {
+    setCancellingTx(tx);
+    setCancelTxReason('');
+    setCancelPairedTransfer(true);
+    setCancelTxError(null);
+  };
+
+  const handleConfirmCancelTransaction = async () => {
+    if (!cancellingTx || !onCancelTransaction) return;
+    setCancelTxError(null);
+    setCancellingTxBusy(true);
+    try {
+      const paired = findPairedTransferTx(cancellingTx);
+      await onCancelTransaction(
+        cancellingTx,
+        cancelTxReason.trim(),
+        cancelPairedTransfer && paired && canModifyTransaction(paired) ? paired.id : undefined
+      );
+      setCancellingTx(null);
+    } catch (err) {
+      setCancelTxError(
+        err instanceof Error ? err.message : 'Gagal membatalkan transaksi.'
+      );
+    } finally {
+      setCancellingTxBusy(false);
+    }
+  };
+
+  const getTxTimestampMs = (ts: unknown): number => {
+    if (!ts) return Number.MAX_SAFE_INTEGER;
+    if (
+      typeof ts === 'object' &&
+      ts !== null &&
+      'toDate' in ts &&
+      typeof (ts as { toDate: () => Date }).toDate === 'function'
+    ) {
+      const ms = (ts as { toDate: () => Date }).toDate().getTime();
+      return Number.isNaN(ms) ? Number.MAX_SAFE_INTEGER : ms;
+    }
+    if (ts instanceof Date) {
+      const ms = ts.getTime();
+      return Number.isNaN(ms) ? Number.MAX_SAFE_INTEGER : ms;
+    }
+    if (typeof ts === 'string' || typeof ts === 'number') {
+      const ms = new Date(ts).getTime();
+      return Number.isNaN(ms) ? Number.MAX_SAFE_INTEGER : ms;
+    }
+    return Number.MAX_SAFE_INTEGER;
+  };
+
+  const pendingList = transactions
+    .filter((t) => t.status === 'pending')
+    .sort((a, b) => getTxTimestampMs(a.createdAt) - getTxTimestampMs(b.createdAt));
+
+  // Khusus Koordinator: hanya melihat transaksi yang terkait dengan kegiatannya (akun/kategori)
+  // Khusus Warga: hanya menampilkan transaksi pribadi
+  const baseTransactions = isScopedCoordinator && assignedCoordinatorAccount
+    ? transactions.filter((t) => isTransactionScopedToCoordinator(t, assignedCoordinatorAccount))
+    : isPengurus
+    ? transactions
+    : transactions.filter((t) => isTransactionForResident(t, profile));
+
+  const visiblePendingList = baseTransactions.filter((t) => t.status === 'pending');
+
+  const isMonthStillUnderpaid = (tx: KasTransaction) => {
+    if (
+      tx.type !== 'income' ||
+      !isResidentDuesCategory(tx.category) ||
+      isTransactionCancelledOrRejected(tx)
+    ) {
+      return false;
+    }
+    const txFamily = tx.familyStatus || residentMap.get(tx.residentUid)?.familyStatus || 'umum';
+    const effectiveResident: ResidentPublic = residentMap.get(tx.residentUid) || {
+      uid: tx.residentUid,
+      displayName: tx.residentName,
+      houseBlock: tx.houseBlock,
+      residentStatus: 'tetap',
+      familyStatus: txFamily,
+      elderlyMode: false,
+      communityId: 'warga_rt',
+    };
+    const ledger = calculateResidentLedger(effectiveResident, transactions, tx.billingMonth);
+    return ledger.status === 'kurang_bayar';
+  };
+
+  const underpaidList = baseTransactions.filter((t) => isMonthStillUnderpaid(t));
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredTransactions = baseTransactions.filter((tx) => {
+    if (!isPengurus && !isTransactionForResident(tx, profile)) return false;
+    if (filterTab === 'income' && tx.type !== 'income') return false;
+    if (filterTab === 'pending' && tx.status !== 'pending') return false;
+    if (filterTab === 'kurang_bayar' && !isMonthStillUnderpaid(tx)) {
+      return false;
+    }
+    if (filterTab === 'mine' && !isTransactionForResident(tx, profile)) return false;
+    if (filterTab === 'expense' && tx.type !== 'expense') return false;
+    if (filterAccount !== 'all' && normalizeTransferAccount(tx.paymentMethod) !== filterAccount) {
+      return false;
+    }
+
+    if (normalizedSearch) {
+      const flowText = tx.type === 'income' ? 'penerimaan pemasukan masuk' : 'pengeluaran keluar';
+      const revText = `${isTransactionUpdated(tx) ? 'pembaruan' : ''} ${
+        tx.status === 'cancelled' ? 'dibatalkan' : ''
+      }`;
+      const hay = `${getTransactionDisplayTitle(tx)} ${tx.title} ${tx.residentName} ${tx.houseBlock} ${getCategoryLabel(tx.category)} ${getPaymentMethodLabel(tx.paymentMethod)} ${getTransactionPaymentMethodLabel(tx)} ${tx.notes || ''} ${flowText} ${revText}`.toLowerCase();
+      return hay.includes(normalizedSearch);
+    }
+    return true;
+  });
+
+  const handleCopyAccount = async () => {
+    if (!rtSettings.bankAccountNumber) return;
+    try {
+      const cleanAccountNumber = rtSettings.bankAccountNumber.replace(/\D/g, '');
+      await navigator.clipboard.writeText(cleanAccountNumber);
+      setCopiedBank(true);
+      window.setTimeout(() => setCopiedBank(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFormError(null);
+    try {
+      const compressed = await compressProofImage(file);
+      if (duesFormTab === 'pisah') {
+        setSplitDuesDraft((prev) => ({ ...prev, proofImageData: compressed }));
+      } else {
+        setProofImageData(compressed);
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Gagal memproses foto bukti.');
+    }
+  };
+
+  const handleDuesSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setFormSuccess(null);
+
+    if (duesFormTab === 'pisah') {
+      const items = splitDuesDraft.items;
+      if (items.length === 0) {
+        setFormError('Tambahkan minimal 1 kategori pembayaran.');
+        return;
+      }
+
+      for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx];
+        const parsed = parseNominalInput(item.amount);
+        if (!parsed || parsed < 1000) {
+          setFormError(
+            items.length > 1
+              ? `Masukkan nominal minimal Rp 1.000 pada Kategori #${idx + 1} (${getCategoryLabel(item.category)}).`
+              : 'Masukkan nominal pembayaran minimal Rp 1.000.'
+          );
+          return;
+        }
+      }
+
+      if (splitDuesDraft.paymentMethod !== 'tunai' && !splitDuesDraft.proofImageData) {
+        setFormError('Mohon unggah foto bukti pembayaran agar admin dapat memverifikasi.');
+        return;
+      }
+
+      const totalNominal = items.reduce((sum, item) => sum + parseNominalInput(item.amount), 0);
+
+      const submissionItems = items.map((item, idx) => {
+        const itemAmount = parseNominalInput(item.amount);
+        const itemIsIuran = isResidentDuesCategory(item.category);
+        const trimmedItemNotes = item.notes.trim();
+        let itemTitle = `${getCategoryLabel(item.category)} ${formatMonthLabel(item.billingMonth)}`;
+
+        if (itemIsIuran) {
+          const itemPreview = previewPaymentPeriodCoverage(
+            profile,
+            transactions,
+            item.billingMonth,
+            itemAmount
+          );
+          const itemTarget = calculatePeriodDuesTarget(
+            profile,
+            transactions,
+            item.billingMonth,
+            item.periodMonths
+          );
+          const coveredCount = itemPreview.coveredCount;
+          const effectiveMonths =
+            coveredCount > 1 && itemPreview.endMonth ? coveredCount : item.periodMonths;
+          const effectiveEndMonth =
+            coveredCount > 1 && itemPreview.endMonth ? itemPreview.endMonth : itemTarget.endMonth;
+          itemTitle =
+            effectiveMonths > 1
+              ? `Iuran RT ${effectiveMonths} Bulan (${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(effectiveEndMonth)})`
+              : `Iuran RT ${formatMonthLabel(item.billingMonth)}`;
+        } else if (item.periodMonths > 1) {
+          const endMonth = addMonthsToYearMonth(item.billingMonth, item.periodMonths - 1);
+          itemTitle = `${getCategoryLabel(item.category)} ${item.periodMonths} Bulan (${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(endMonth)})`;
+        }
+
+        const splitTag =
+          items.length > 1
+            ? `Pembayaran Pisah ${idx + 1}/${items.length} · Total ${formatRupiah(totalNominal)}`
+            : '';
+        const itemNotes = splitTag
+          ? trimmedItemNotes
+            ? `${trimmedItemNotes} (${splitTag})`
+            : splitTag
+          : trimmedItemNotes;
+
+        return {
+          category: item.category,
+          title: itemTitle,
+          amount: itemAmount,
+          billingMonth: item.billingMonth,
+          paymentMethod: splitDuesDraft.paymentMethod,
+          proofImageData: splitDuesDraft.proofImageData,
+          notes: itemNotes,
+        };
+      });
+
+      setSubmitting(true);
+      try {
+        if (onSubmitDuesBatch) {
+          await onSubmitDuesBatch(submissionItems);
+        } else {
+          for (const entry of submissionItems) {
+            await onSubmitDues(entry);
+          }
+        }
+        setFormSuccess(
+          isOnline
+            ? items.length > 1
+              ? `Bukti pembayaran pisah (${items.length} kategori · total ${formatRupiah(totalNominal)}) berhasil dikirim dan menunggu verifikasi admin RT.`
+              : 'Bukti pembayaran berhasil dikirim dan menunggu verifikasi admin RT.'
+            : 'Tersimpan di antrean offline. Akan dikirim otomatis saat internet kembali terhubung.'
+        );
+        setShowDuesForm(false);
+        onCloseInitialPaymentModal?.();
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Gagal mengirim pembayaran.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const numAmount = parseNominalInput(amount);
+    if (!numAmount || numAmount < 1000) {
+      setFormError('Masukkan nominal pembayaran minimal Rp 1.000.');
+      return;
+    }
+    if (paymentMethod !== 'tunai' && !proofImageData) {
+      setFormError('Mohon unggah foto bukti pembayaran agar admin dapat memverifikasi.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const coveredCount = paymentPreview.coveredCount;
+      const effectiveMonths =
+        coveredCount > 1 && paymentPreview.endMonth ? coveredCount : periodMonths;
+      const effectiveEndMonth =
+        coveredCount > 1 && paymentPreview.endMonth
+          ? paymentPreview.endMonth
+          : periodTarget.endMonth;
+      const duesTitle =
+        effectiveMonths > 1
+          ? `Iuran RT ${effectiveMonths} Bulan (${formatMonthLabel(billingMonth)} – ${formatMonthLabel(effectiveEndMonth)})`
+          : `Iuran RT ${formatMonthLabel(billingMonth)}`;
+
+      await onSubmitDues({
+        category: 'iuran_rt',
+        title: duesTitle,
+        amount: numAmount,
+        billingMonth,
+        paymentMethod,
+        proofImageData,
+        notes: notes.trim(),
+      });
+      setFormSuccess(
+        isOnline
+          ? 'Bukti pembayaran berhasil dikirim dan menunggu verifikasi admin RT.'
+          : 'Tersimpan di antrean offline. Akan dikirim otomatis saat internet kembali terhubung.'
+      );
+      setProofImageData('');
+      setNotes('');
+      setShowDuesForm(false);
+      onCloseInitialPaymentModal?.();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Gagal mengirim pembayaran.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAdminEntrySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setFormSuccess(null);
+    const numAmount = parseNominalInput(adminAmount);
+
+    if (adminType === 'transfer') {
+      const resolvedFromAccount: TransferAccountId =
+        isScopedCoordinator && assignedCoordinatorAccount
+          ? assignedCoordinatorAccount
+          : transferFrom;
+      const resolvedToAccount: TransferAccountId =
+        isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : transferTo;
+
+      if (resolvedFromAccount === resolvedToAccount) {
+        setFormError('Akun asal dan akun tujuan pindah buku tidak boleh sama.');
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (!numAmount || numAmount <= 0) {
+        setFormError('Masukkan nominal pindah buku yang valid.');
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const methodTag = `Metode: ${transferPaymentMethod === 'transfer' ? 'Transfer' : 'Tunai'}`;
+      const trimmedNotes = adminNotes.trim();
+      const combinedNotes = trimmedNotes ? `${trimmedNotes} (${methodTag})` : methodTag;
+
+      setSubmitting(true);
+      try {
+        await onAdminTransferAccounts({
+          fromAccount: resolvedFromAccount,
+          toAccount: resolvedToAccount,
+          amount: numAmount,
+          billingMonth: adminMonth,
+          title: adminTitle.trim(),
+          notes: combinedNotes,
+        });
+        const sourceDisplayLabel = getPaymentMethodLabel(resolvedFromAccount);
+        const targetDisplayLabel = getPaymentMethodLabel(resolvedToAccount);
+        setFormSuccess(
+          transferPreviewSpecs.toType === 'income'
+            ? `Pindah buku ${sourceDisplayLabel} → ${targetDisplayLabel} sebesar ${formatRupiah(
+                numAmount
+              )} berhasil dicatat sebagai Penerimaan di akun ${targetDisplayLabel}.`
+            : `Pindah buku ${sourceDisplayLabel} → ${targetDisplayLabel} sebesar ${formatRupiah(
+                numAmount
+              )} berhasil dicatat.`
+        );
+        setAdminTitle('');
+        setAdminAmount('');
+        setAdminNotes('');
+        setCategoryManuallyEdited(false);
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Gagal memproses pindah buku.');
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (isExpenseTransferOnlyKas && adminType === 'income') {
+      setFormError('Jabatan Anda hanya memiliki akses khusus Pengeluaran dan Pindah Buku.');
+      adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const effectiveAdminResident = adminType === 'income' ? selectedAdminResident : null;
+
+    if (adminType === 'income' && !effectiveAdminResident) {
+      setFormError('Pilih Nama Warga dari database terlebih dahulu sebelum menyimpan transaksi.');
+      adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (adminType === 'income' && adminIncomeMode === 'pisah' && effectiveAdminResident) {
+      const items = adminSplitDraft.items;
+      if (items.length === 0) {
+        setFormError('Tambahkan minimal 1 kategori pembayaran.');
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx];
+        const parsed = parseNominalInput(item.amount);
+        if (!parsed || parsed <= 0) {
+          setFormError(
+            items.length > 1
+              ? `Masukkan nominal transaksi yang valid pada Kategori #${idx + 1} (${getCategoryLabel(item.category)}).`
+              : 'Masukkan nominal transaksi yang valid.'
+          );
+          adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+      }
+
+      const totalNominal = items.reduce((sum, item) => sum + parseNominalInput(item.amount), 0);
+
+      const submissionItems = items.map((item, idx) => {
+        const itemAmount = parseNominalInput(item.amount);
+        const itemIsIuran = isResidentDuesCategory(item.category);
+        const trimmedItemNotes = item.notes.trim();
+        let itemTitle = `${getCategoryLabel(item.category)} ${formatMonthLabel(item.billingMonth)} · ${effectiveAdminResident.displayName}`;
+
+        if (itemIsIuran) {
+          const itemPreview = previewPaymentPeriodCoverage(
+            effectiveAdminResident,
+            transactions,
+            item.billingMonth,
+            itemAmount
+          );
+          const itemTarget = calculatePeriodDuesTarget(
+            effectiveAdminResident,
+            transactions,
+            item.billingMonth,
+            item.periodMonths
+          );
+          const coveredCount = itemPreview.coveredCount;
+          const effectiveMonths =
+            coveredCount > 1 && itemPreview.endMonth ? coveredCount : item.periodMonths;
+          const effectiveEndMonth =
+            coveredCount > 1 && itemPreview.endMonth ? itemPreview.endMonth : itemTarget.endMonth;
+          const periodLabel =
+            effectiveMonths > 1
+              ? `Iuran RT ${effectiveMonths} Bulan (${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(effectiveEndMonth)})`
+              : `Iuran RT ${formatMonthLabel(item.billingMonth)}`;
+          itemTitle = `${periodLabel} · ${effectiveAdminResident.displayName}`;
+        } else if (item.periodMonths > 1) {
+          const endMonth = addMonthsToYearMonth(item.billingMonth, item.periodMonths - 1);
+          itemTitle = `${getCategoryLabel(item.category)} ${item.periodMonths} Bulan (${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(endMonth)}) · ${effectiveAdminResident.displayName}`;
+        }
+
+        const splitTag =
+          items.length > 1
+            ? `Pembayaran Pisah ${idx + 1}/${items.length} · Total ${formatRupiah(totalNominal)}`
+            : '';
+        const itemNotes = splitTag
+          ? trimmedItemNotes
+            ? `${trimmedItemNotes} (${splitTag})`
+            : splitTag
+          : trimmedItemNotes;
+        const residentFamStatus = getResidentFamilyStatusForMonth(
+          effectiveAdminResident,
+          item.billingMonth,
+          transactions
+        );
+
+        return {
+          type: 'income' as const,
+          category: item.category,
+          title: itemTitle,
+          amount: itemAmount,
+          billingMonth: item.billingMonth,
+          paymentMethod: adminMethod,
+          proofImageData: adminSplitDraft.proofImageData,
+          notes: itemNotes,
+          residentUid: effectiveAdminResident.uid,
+          residentName: effectiveAdminResident.displayName,
+          houseBlock: effectiveAdminResident.houseBlock,
+          familyStatus: residentFamStatus,
+          periodMonths: itemIsIuran ? item.periodMonths : undefined,
+        };
+      });
+
+      setSubmitting(true);
+      try {
+        if (onAdminCreateTransactionBatch) {
+          await onAdminCreateTransactionBatch(submissionItems);
+        } else {
+          for (const entry of submissionItems) {
+            await onAdminCreateTransaction(entry);
+          }
+        }
+        const accLabel = getPaymentMethodLabel(adminMethod);
+        setFormSuccess(
+          items.length > 1
+            ? `Penerimaan Pisah (${items.length} kategori · ${effectiveAdminResident.displayName}) via ${accLabel} sebesar ${formatRupiah(totalNominal)} berhasil dicatat.`
+            : `Penerimaan ${getCategoryLabel(submissionItems[0].category)} (${effectiveAdminResident.displayName}) via ${accLabel} sebesar ${formatRupiah(totalNominal)} berhasil dicatat.`
+        );
+        setAdminResidentUid('');
+        setAdminPeriodMonths(1);
+        setAdminTitle('');
+        setTitleManuallyEdited(false);
+        setAdminAmount('');
+        setAdminNotes('');
+        resetAdminSplitDraft(null, adminMonth || getCurrentYearMonth());
+        setCategoryManuallyEdited(false);
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : 'Gagal mencatat transaksi.');
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const resolvedTitle =
+      adminTitle.trim() ||
+      (isAdminIuranRt && effectiveAdminResident
+        ? buildAdminIuranTitle(effectiveAdminResident, adminMonth, adminPeriodMonths)
+        : '');
+    if (!resolvedTitle) {
+      setFormError('Masukkan keterangan transaksi.');
+      adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (!numAmount || numAmount <= 0) {
+      setFormError('Masukkan nominal transaksi yang valid.');
+      adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const isValidCoordinatorExpense =
+        !isCoordinatorExpenseRestricted ||
+        adminType !== 'expense' ||
+        effectiveAdminExpenseCategoryGroups.some((g) =>
+          g.items.some((item) => item.id === adminCategory)
+        );
+      if (!isValidCoordinatorExpense) {
+        setFormError('Koordinator hanya dapat memilih kategori pengeluaran KEGIATAN.');
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        setSubmitting(false);
+        return;
+      }
+      const effectiveCategory: TransactionCategory = adminCategory;
+      const residentFamStatus = effectiveAdminResident
+        ? getResidentFamilyStatusForMonth(effectiveAdminResident, adminMonth, transactions)
+        : undefined;
+      const isCoordinatorExpense = isScopedCoordinator && Boolean(assignedCoordinatorAccount);
+      const normalizedNonTransferMethod: PaymentMethod =
+        adminMethod === 'transfer' ? 'tunai' : adminMethod;
+      const effectiveSubmitMethod: PaymentMethod =
+        isCoordinatorExpense && assignedCoordinatorAccount
+          ? assignedCoordinatorAccount
+          : normalizedNonTransferMethod;
+      const channelTag =
+        normalizedNonTransferMethod === 'bank' ? 'Via Rekening Bank' : 'Via Tunai';
+      const trimmedAdminNotes = adminNotes.trim();
+      const effectiveSubmitNotes = isCoordinatorExpense
+        ? trimmedAdminNotes
+          ? `${trimmedAdminNotes} (${channelTag})`
+          : channelTag
+        : trimmedAdminNotes;
+      await onAdminCreateTransaction({
+        type: adminType,
+        category: effectiveCategory,
+        title: resolvedTitle,
+        amount: numAmount,
+        billingMonth: adminMonth,
+        paymentMethod: effectiveSubmitMethod,
+        notes: effectiveSubmitNotes,
+        residentUid: effectiveAdminResident?.uid,
+        residentName: effectiveAdminResident?.displayName,
+        houseBlock: effectiveAdminResident?.houseBlock,
+        familyStatus: residentFamStatus,
+        periodMonths: isAdminIuranRt ? adminPeriodMonths : undefined,
+      });
+      const accLabel = getPaymentMethodLabel(effectiveSubmitMethod);
+      const flowLabel = adminType === 'income' ? 'Penerimaan' : 'Pengeluaran';
+      setFormSuccess(
+        effectiveAdminResident
+          ? `${flowLabel} ${getCategoryLabel(effectiveCategory)} (${effectiveAdminResident.displayName}) via ${accLabel} sebesar ${formatRupiah(numAmount)} berhasil dicatat.`
+          : `${flowLabel} akun ${accLabel} sebesar ${formatRupiah(numAmount)} berhasil dicatat.`
+      );
+      setAdminResidentUid('');
+      setAdminPeriodMonths(1);
+      setAdminTitle('');
+      setTitleManuallyEdited(false);
+      setAdminAmount('');
+      setAdminNotes('');
+      setCategoryManuallyEdited(false);
+      adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Gagal mencatat transaksi.');
+      adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 sm:space-y-6">
+      {/* Header & Action Buttons */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+        <div>
+          <h1 className="text-base sm:text-2xl font-extrabold tracking-tight leading-tight text-slate-900 dark:text-slate-100">
+            Kas Warga & Verifikasi Iuran
+          </h1>
+          <p className="text-[11px] sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5 sm:mt-1 leading-snug">
+            Unggah bukti transfer untuk verifikasi real-time · Transaksi transparan
+          </p>
+        </div>
+
+        <div
+          className={
+            canManageKas && !isDuesExemptSelf
+              ? 'grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto'
+              : 'flex items-center gap-2 sm:gap-3 w-full sm:w-auto'
+          }
+        >
+          {!isDuesExemptSelf && (
+            <button
+              type="button"
+              onClick={() =>
+                triggerActionClick('bayar', () => {
+                  setFormError(null);
+                  const nextTarget = calculatePeriodDuesTarget(profile, transactions, defaultStartMonth, 1);
+                  setDuesFormTab('tunggal');
+                  resetAllDuesDrafts(defaultStartMonth, nextTarget.totalAmount);
+                  setShowDuesForm(true);
+                  setShowAdminEntryForm(false);
+                })
+              }
+              className={`w-full sm:w-auto min-h-[42px] sm:min-h-[48px] px-3 sm:px-4 rounded-xl border font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer touch-manipulation select-none active:scale-[0.98] ${
+                clickedAction === 'bayar' || showDuesForm
+                  ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                  : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+              }`}
+            >
+              <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span>Bayar Iuran</span>
+            </button>
+          )}
+
+          {canManageKas && (
+            <button
+              type="button"
+              onClick={() =>
+                triggerActionClick('catat', () => {
+                  setFormError(null);
+                  setFormSuccess(null);
+                  setCategoryManuallyEdited(false);
+                  setAccountManuallyEdited(false);
+                  if (!showAdminEntryForm) {
+                    setAdminResidentUid('');
+                    setAdminPeriodMonths(1);
+                    setAdminIncomeMode('tunggal');
+                    resetAdminSplitDraft(null, getCurrentYearMonth());
+                    setTitleManuallyEdited(false);
+                    if (isCoordinatorExpenseRestricted) {
+                      setAdminType('expense');
+                      setAdminMethod('tunai');
+                      setAdminCategory(
+                        effectiveAdminExpenseCategoryGroups[0]?.items[0]?.id ||
+                          'kegiatan_biaya_pelaksanaan'
+                      );
+                      setAccountManuallyEdited(true);
+                    }
+                  }
+                  setShowAdminEntryForm((v) => !v);
+                  setShowDuesForm(false);
+                })
+              }
+              className={`w-full sm:w-auto min-h-[42px] sm:min-h-[48px] px-3 sm:px-4 rounded-xl border font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer touch-manipulation select-none active:scale-[0.98] ${
+                clickedAction === 'catat' || showAdminEntryForm
+                  ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                  : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span>Catat Transaksi</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {formSuccess && (
+        <div className="rounded-xl sm:rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 sm:p-4 text-xs sm:text-sm font-medium text-emerald-900 dark:text-emerald-200">
+          {formSuccess}
+        </div>
+      )}
+
+      {/* Family Tariff & Current Month Payment Status Banner */}
+      <div className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-4">
+        {isDuesExemptSelf ? (
+          <div className="space-y-0.5 sm:space-y-1">
+            <p className="text-[11px] sm:text-xs font-semibold text-indigo-700 dark:text-indigo-400 leading-snug">
+              {isNonParticipantStatus(profile.residentStatus) && !assignedCoordinatorAccount
+                ? 'Status Hunian · Non-Partisipan Iuran'
+                : 'Akun Panitia / Koordinator · Non-Partisipan Iuran'}
+            </p>
+            <p className="text-[13px] sm:text-lg font-extrabold text-slate-900 dark:text-slate-100 leading-snug">
+              Tidak Memiliki Kewajiban Membayar Iuran RT
+            </p>
+            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
+              {isNonParticipantStatus(profile.residentStatus) && !assignedCoordinatorAccount
+                ? 'Status hunian Anda ditetapkan sebagai Non-Partisipan oleh Admin sehingga tidak dihitung sebagai partisipan KK dan tidak memiliki kewajiban membayar iuran bulanan RT.'
+                : 'Akun jabatan ini tidak dihitung sebagai partisipan KK dan dikhususkan untuk pencatatan pengeluaran serta pindah buku.'}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-0.5 sm:space-y-1">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 leading-snug">
+              Status Keluarga: {FAMILY_STATUS_LABELS[myFamilyStatus]} · Tarif Wajib{' '}
+              <span className="font-mono-num text-slate-700 dark:text-slate-200">
+                {formatRupiah(myRequiredTariff)}/bulan
+              </span>
+            </p>
+            {(profile.familyStatus || 'umum') !== myFamilyStatus && (
+              <p className="text-[11px] sm:text-xs font-medium text-amber-700 dark:text-amber-400 leading-snug">
+                Perubahan ke {FAMILY_STATUS_LABELS[profile.familyStatus || 'umum']} berlaku mulai bulan berikutnya; iuran {formatMonthLabel(currentMonth)} tetap terkunci.
+              </p>
+            )}
+            <p className="text-[13px] sm:text-lg font-extrabold text-slate-900 dark:text-slate-100 leading-snug">
+              {myDuesSummary.status === 'lunas'
+                ? myPaidCoverage.streakMonthsCount > 1
+                  ? `Iuran ${formatMonthLabel(currentMonth)}: Lunas  ${myPaidCoverage.streakMonthsCount} Bulan Terbayar`
+                  : `Iuran ${formatMonthLabel(currentMonth)}: Lunas`
+                : myDuesSummary.status === 'kurang_bayar'
+                ? `Iuran ${formatMonthLabel(currentMonth)}: Kurang Bayar (${formatRupiah(myDuesSummary.shortfall)})`
+                : myDuesSummary.status === 'menunggu'
+                ? `Iuran ${formatMonthLabel(currentMonth)}: Menunggu Verifikasi (${formatRupiah(myDuesSummary.pendingPaid)})`
+                : `Iuran ${formatMonthLabel(currentMonth)}: Belum Bayar (${formatRupiah(myRequiredTariff)})`}
+            </p>
+            {myDuesSummary.status === 'lunas' && myPaidCoverage.streakStartMonth && myPaidCoverage.streakEndMonth && (
+              <p className="text-[11px] sm:text-xs font-semibold text-emerald-700 dark:text-emerald-400 leading-snug">
+                Periode terbayar: {formatMonthLabel(myPaidCoverage.streakStartMonth)}
+                {myPaidCoverage.streakEndMonth !== myPaidCoverage.streakStartMonth
+                  ? ` – ${formatMonthLabel(myPaidCoverage.streakEndMonth)}`
+                  : ''}{' '}
+                ({myPaidCoverage.remainingMonthsFromRef} bulan mulai bulan ini
+                {myPaidCoverage.totalPaidMonths > myPaidCoverage.streakMonthsCount
+                  ? ` · total ${myPaidCoverage.totalPaidMonths} bulan terbayar`
+                  : ''}
+                )
+              </p>
+            )}
+            {myDuesSummary.carryOverFromPrev > 0 && (
+              <p className="text-[11px] sm:text-xs font-semibold text-emerald-700 dark:text-emerald-400 leading-snug">
+                Termasuk saldo lebih bulan sebelumnya: {formatRupiah(myDuesSummary.carryOverFromPrev)}
+              </p>
+            )}
+            {myDuesSummary.status === 'lunas' && myPaidCoverage.partialCarryOverForNext > 0 && (
+              <p className="text-[11px] sm:text-xs font-semibold text-emerald-700 dark:text-emerald-400 leading-snug">
+                Sisa saldo {formatRupiah(myPaidCoverage.partialCarryOverForNext)} otomatis menjadi saldo {formatMonthLabel(myPaidCoverage.nextUnpaidMonth)}
+              </p>
+            )}
+          </div>
+        )}
+
+        {!isDuesExemptSelf && myDuesSummary.status === 'kurang_bayar' && (
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setDuesFormTab('tunggal');
+                resetAllDuesDrafts(
+                  currentMonth,
+                  myDuesSummary.shortfall > 0 ? myDuesSummary.shortfall : myRequiredTariff
+                );
+                setShowDuesForm(true);
+                setShowAdminEntryForm(false);
+              }}
+              className="min-h-[38px] sm:min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              Lunasi Kekurangan ({formatRupiah(myDuesSummary.shortfall)})
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Akun Keuangan: Koordinator hanya melihat akun kegiatannya sendiri; Pengurus RT melihat semua akun */}
+      {isPengurus && isScopedCoordinator && assignedCoordinatorAccount && (() => {
+        const coord = accountSummaries.coordinatorById[assignedCoordinatorAccount];
+        const coordMeta = getCoordinatorActivityMeta(assignedCoordinatorAccount);
+        if (!coord || !coordMeta) return null;
+        return (
+          <section
+            aria-label={`Akun Keuangan ${coordMeta.accountLabel}`}
+            className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/70 p-3 sm:p-5 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[13px] sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                  Akun Keuangan · {coordMeta.accountLabel}
+                </h2>
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                  Kewenangan khusus {coordMeta.koordLabel} untuk kegiatan <strong>{coordMeta.activityName}</strong>
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-[10.5px] sm:text-xs font-semibold text-indigo-800 dark:text-indigo-300 font-mono-num tabular-nums self-start sm:self-auto">
+                Saldo: {formatRupiah(coord.balance)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
+              <div className="rounded-2xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/25 p-3.5 flex flex-col justify-between gap-2.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-400">
+                        <Users className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {coord.meta.label}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0">
+                      {coord.txCount} trx
+                    </span>
+                  </div>
+
+                  <div>
+                    <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
+                      {coord.meta.balanceLabel}
+                    </p>
+                    <p
+                      className={`font-mono-num text-base sm:text-lg font-extrabold tabular-nums leading-tight mt-0.5 ${
+                        coord.balance < 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {formatRupiah(coord.balance)}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-indigo-200/70 dark:border-indigo-800/70 text-[10px] leading-tight">
+                    <div className="min-w-0">
+                      <p className="text-slate-500 dark:text-slate-400 truncate">
+                        {coord.meta.incomeLabel}
+                      </p>
+                      <p className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+                        +{formatRupiah(coord.income)}
+                      </p>
+                    </div>
+                    <div className="min-w-0 text-right">
+                      <p className="text-slate-500 dark:text-slate-400 truncate">
+                        {coord.meta.expenseLabel}
+                      </p>
+                      <p className="font-mono-num font-bold text-red-600 dark:text-red-400 tabular-nums truncate">
+                        -{formatRupiah(coord.expense)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {canEditOpeningBalance && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => openOpeningBalanceModal(coord.meta.id)}
+                      title={
+                        coord.openingBalance > 0
+                          ? `Saldo awal saat ini: ${formatRupiah(coord.openingBalance)}`
+                          : `Masukkan saldo awal ${coord.meta.label}`
+                      }
+                      className="w-full min-h-[34px] px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-indigo-700 dark:hover:bg-indigo-700 hover:border-indigo-700 dark:hover:border-indigo-700 hover:text-white dark:hover:text-white active:bg-indigo-700 active:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
+                    >
+                      <Pencil className="w-3 h-3 shrink-0" />
+                      <span>Edit Saldo Awal</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
+      {isPengurus && !isScopedCoordinator && (
+        <section
+          aria-label="Akun Keuangan"
+          className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[13px] sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                Akun Keuangan ({accountSummaries.accounts.length} Akun)
+              </h2>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                Ketuk kartu akun untuk menyaring riwayat mutasi. Tambah/hapus akun melalui menu Pengaturan.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs">
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 font-semibold text-emerald-800 dark:text-emerald-300 font-mono-num tabular-nums">
+                Kas RT: {formatRupiah(accountSummaries.liquidCashTotal)}
+              </span>
+              {accountSummaries.totalReceivable !== 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 font-semibold text-sky-800 dark:text-sky-300 font-mono-num tabular-nums">
+                  Pinjaman: {formatRupiah(accountSummaries.totalReceivable)}
+                </span>
+              )}
+              {accountSummaries.totalLiability !== 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 font-semibold text-amber-800 dark:text-amber-300 font-mono-num tabular-nums">
+                  Kewajiban: {formatRupiah(accountSummaries.totalLiability)}
+                </span>
+              )}
+              {accountSummaries.totalCoordinatorBalance !== 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 font-semibold text-indigo-800 dark:text-indigo-300 font-mono-num tabular-nums">
+                  Dana Kegiatan: {formatRupiah(accountSummaries.totalCoordinatorBalance)}
+                </span>
+              )}
+              {filterAccount !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setFilterAccount('all')}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-700 text-white font-semibold cursor-pointer hover:opacity-90"
+                >
+                  Semua Akun
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
+            {accountSummaries.accounts.map((acc) => {
+              const isSelected = filterAccount === acc.meta.id;
+              const isLiabilityOrCredit =
+                acc.meta.kind === 'liability' || acc.meta.kind === 'credit';
+              const isReceivable = acc.meta.kind === 'receivable';
+              return (
+                <div
+                  key={acc.meta.id}
+                  className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 transition-all ${
+                    isSelected
+                      ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/30 ring-1 ring-emerald-500/40'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFilterAccount((prev) => (prev === acc.meta.id ? 'all' : acc.meta.id))
+                    }
+                    className="w-full text-left space-y-1.5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                            acc.meta.kind === 'asset'
+                              ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400'
+                              : isReceivable
+                              ? 'bg-sky-100 dark:bg-sky-950/80 text-sky-700 dark:text-sky-400'
+                              : 'bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {renderAccountIcon(acc.meta.id, 'w-3.5 h-3.5')}
+                        </span>
+                        <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {acc.meta.label}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                        {acc.txCount} trx
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
+                        {acc.meta.balanceLabel}
+                      </p>
+                      <p
+                        className={`font-mono-num text-sm sm:text-base font-extrabold tabular-nums leading-tight mt-0.5 ${
+                          isLiabilityOrCredit && acc.balance > 0
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : acc.balance < 0
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {formatRupiah(acc.balance)}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800 text-[10px] leading-tight">
+                      <div className="min-w-0">
+                        <p className="text-slate-500 dark:text-slate-400 truncate">
+                          {acc.meta.incomeLabel}
+                        </p>
+                        <p className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+                          +{formatRupiah(acc.income)}
+                        </p>
+                      </div>
+                      <div className="min-w-0 text-right">
+                        <p className="text-slate-500 dark:text-slate-400 truncate">
+                          {acc.meta.expenseLabel}
+                        </p>
+                        <p className="font-mono-num font-bold text-red-600 dark:text-red-400 tabular-nums truncate">
+                          -{formatRupiah(acc.expense)}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+
+                  {canEditOpeningBalance && (
+                    <div className="pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => openOpeningBalanceModal(acc.meta.id)}
+                        title={
+                          acc.openingBalance > 0
+                            ? `Saldo awal saat ini: ${formatRupiah(acc.openingBalance)}`
+                            : `Masukkan saldo awal ${acc.meta.label}`
+                        }
+                        className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 active:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
+                      >
+                        <Pencil className="w-3 h-3 shrink-0" />
+                        <span>Edit Saldo Awal</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Akun Keuangan Kegiatan Dinamis */}
+          {accountSummaries.coordinatorAccounts.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <div>
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                    Akun Keuangan Kegiatan ({accountSummaries.coordinatorAccounts.length})
+                  </h3>
+                  <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                    Otomatis dibuat saat menambahkan Kegiatan baru di menu Pengaturan
+                  </p>
+                </div>
+                <span className="text-[10.5px] sm:text-xs font-semibold text-indigo-700 dark:text-indigo-400 font-mono-num tabular-nums">
+                  Total Saldo: {formatRupiah(accountSummaries.totalCoordinatorBalance)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
+                {accountSummaries.coordinatorAccounts.map((coord) => {
+                  const isSelected = filterAccount === coord.meta.id;
+                  return (
+                    <div
+                      key={coord.meta.id}
+                      className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 transition-all ${
+                        isSelected
+                          ? 'border-indigo-600 dark:border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/30 ring-1 ring-indigo-500/40'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFilterAccount((prev) =>
+                            prev === coord.meta.id ? 'all' : coord.meta.id
+                          )
+                        }
+                        className="w-full text-left space-y-1.5 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-400">
+                              <Users className="w-3.5 h-3.5" />
+                            </span>
+                            <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {coord.meta.label}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                            {coord.txCount} trx
+                          </span>
+                        </div>
+
+                        <div>
+                          <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
+                            {coord.meta.balanceLabel}
+                          </p>
+                          <p
+                            className={`font-mono-num text-sm sm:text-base font-extrabold tabular-nums leading-tight mt-0.5 ${
+                              coord.balance < 0
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {formatRupiah(coord.balance)}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800 text-[10px] leading-tight">
+                          <div className="min-w-0">
+                            <p className="text-slate-500 dark:text-slate-400 truncate">
+                              {coord.meta.incomeLabel}
+                            </p>
+                            <p className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+                              +{formatRupiah(coord.income)}
+                            </p>
+                          </div>
+                          <div className="min-w-0 text-right">
+                            <p className="text-slate-500 dark:text-slate-400 truncate">
+                              {coord.meta.expenseLabel}
+                            </p>
+                            <p className="font-mono-num font-bold text-red-600 dark:text-red-400 tabular-nums truncate">
+                              -{formatRupiah(coord.expense)}
+                            </p>
+                          </div>
+                        </div>
+                      </button>
+
+                      {canEditOpeningBalance && (
+                        <div className="pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => openOpeningBalanceModal(coord.meta.id)}
+                            title={
+                              coord.openingBalance > 0
+                                ? `Saldo awal saat ini: ${formatRupiah(coord.openingBalance)}`
+                                : `Masukkan saldo awal ${coord.meta.label}`
+                            }
+                            className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 active:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
+                          >
+                            <Pencil className="w-3 h-3 shrink-0" />
+                            <span>Edit Saldo Awal</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Resident Dues Submission Popup Modal */}
+      {showDuesForm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pembayaran"
+          onClick={() => {
+            if (!submitting) {
+              setShowDuesForm(false);
+              onCloseInitialPaymentModal?.();
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-2xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto"
+          >
+            <div className="sm:hidden pt-3 pb-1 flex justify-center shrink-0">
+              <span className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+            </div>
+
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" />
+                </div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                  Pembayaran
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => {
+                  setShowDuesForm(false);
+                  onCloseInitialPaymentModal?.();
+                }}
+                aria-label="Tutup formulir pembayaran"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleDuesSubmit(e)}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              {/* Frozen 2-Tab Switcher: Iuran RT vs Iuran + */}
+              <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+                <div
+                  role="tablist"
+                  aria-label="Mode Pembayaran"
+                  className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={duesFormTab === 'tunggal'}
+                    onClick={() => {
+                      setFormError(null);
+                      setDuesCategory('iuran_rt');
+                      setDuesFormTab('tunggal');
+                    }}
+                    className={`min-h-[42px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                      duesFormTab === 'tunggal'
+                        ? 'bg-emerald-700 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-800 active:text-white'
+                    }`}
+                  >
+                    <span>Iuran RT</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={duesFormTab === 'pisah'}
+                    onClick={() => {
+                      setFormError(null);
+                      setDuesFormTab('pisah');
+                    }}
+                    className={`min-h-[42px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                      duesFormTab === 'pisah'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-blue-600 dark:hover:bg-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:text-white'
+                    }`}
+                  >
+                    <span>Iuran +</span>
+                  </button>
+                </div>
+
+                {/* Frozen Ringkasan Periode & Total — Tab Iuran RT */}
+                {duesFormTab === 'tunggal' && isResidentIuranRt && (
+                  <div className="mt-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 sm:p-3.5 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-200">
+                      <span>
+                        Periode dipilih:{' '}
+                        {periodMonths === 1
+                          ? formatMonthLabel(billingMonth)
+                          : `${formatMonthLabel(billingMonth)} – ${formatMonthLabel(periodTarget.endMonth)} (${periodMonths} Bulan)`}
+                      </span>
+                      <span className="font-mono-num text-emerald-700 dark:text-emerald-400">
+                        Total: {formatRupiah(periodTarget.totalAmount)}
+                      </span>
+                    </div>
+                    {parseNominalInput(amount) > 0 && paymentPreview.coveredCount === 0 && paymentPreview.shortfallInStartMonth > 0 && (
+                      <p className="font-semibold text-amber-700 dark:text-amber-400">
+                        Nominal ({formatRupiah(parseNominalInput(amount))}) masih kurang {formatRupiah(paymentPreview.shortfallInStartMonth)} untuk melunasi {formatMonthLabel(billingMonth)}. Status akan tercatat Kurang Bayar hingga dilunasi.
+                      </p>
+                    )}
+                    {parseNominalInput(amount) > 0 && paymentPreview.coveredCount >= 1 && paymentPreview.endMonth && (
+                      <p className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        Nominal {formatRupiah(parseNominalInput(amount))} melunasi {paymentPreview.coveredCount} bulan (
+                        {paymentPreview.coveredCount === 1
+                          ? formatMonthLabel(billingMonth)
+                          : `${formatMonthLabel(billingMonth)} – ${formatMonthLabel(paymentPreview.endMonth)}`}
+                        )
+                        {paymentPreview.remainderForNextMonth > 0
+                          ? ` + sisa saldo ${formatRupiah(paymentPreview.remainderForNextMonth)} untuk bulan berikutnya`
+                          : '.'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Frozen Ringkasan Periode & Total — Tab Iuran + */}
+                {duesFormTab === 'pisah' &&
+                  (() => {
+                    const firstItem = splitDuesDraft.items[0];
+                    const isSingleItem = splitDuesDraft.items.length === 1 && firstItem;
+                    const firstIsIuran = isSingleItem && isResidentDuesCategory(firstItem.category);
+                    const firstTarget = firstIsIuran
+                      ? calculatePeriodDuesTarget(
+                          profile,
+                          transactions,
+                          firstItem.billingMonth,
+                          firstItem.periodMonths
+                        )
+                      : null;
+                    const summaryDisplayTotal =
+                      splitGrandTotal > 0
+                        ? splitGrandTotal
+                        : firstTarget
+                        ? firstTarget.totalAmount
+                        : 0;
+
+                    return (
+                      <div className="mt-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 sm:p-3.5 text-xs space-y-1.5 max-h-40 overflow-y-auto no-scrollbar">
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-200">
+                          <span>
+                            {isSingleItem ? (
+                              firstIsIuran && firstTarget ? (
+                                <>
+                                  Periode dipilih:{' '}
+                                  {firstItem.periodMonths === 1
+                                    ? formatMonthLabel(firstItem.billingMonth)
+                                    : `${formatMonthLabel(firstItem.billingMonth)} – ${formatMonthLabel(firstTarget.endMonth)} (${firstItem.periodMonths} Bulan)`}
+                                </>
+                              ) : (
+                                <>
+                                  Kategori dipilih: {getCategoryLabel(firstItem.category)} (
+                                  {formatMonthLabel(firstItem.billingMonth)})
+                                </>
+                              )
+                            ) : (
+                              <>Ringkasan Pembayaran Pisah ({splitDuesDraft.items.length} Kategori)</>
+                            )}
+                          </span>
+                          <span className="font-mono-num text-emerald-700 dark:text-emerald-400">
+                            Total: {formatRupiah(summaryDisplayTotal)}
+                          </span>
+                        </div>
+
+                        {splitDuesDraft.items.map((item, idx) => {
+                          const parsedAmt = parseNominalInput(item.amount);
+                          const itemIsIuran = isResidentDuesCategory(item.category);
+                          const prefix = splitDuesDraft.items.length > 1 ? `#${idx + 1} ` : '';
+                          if (itemIsIuran) {
+                            if (parsedAmt <= 0) return null;
+                            const itemPreview = previewPaymentPeriodCoverage(
+                              profile,
+                              transactions,
+                              item.billingMonth,
+                              parsedAmt
+                            );
+                            if (itemPreview.coveredCount === 0 && itemPreview.shortfallInStartMonth > 0) {
+                              return (
+                                <p key={item.id} className="font-semibold text-amber-700 dark:text-amber-400">
+                                  {prefix}Nominal ({formatRupiah(parsedAmt)}) masih kurang {formatRupiah(itemPreview.shortfallInStartMonth)} untuk melunasi {formatMonthLabel(item.billingMonth)}. Status akan tercatat Kurang Bayar hingga dilunasi.
+                                </p>
+                              );
+                            }
+                            if (itemPreview.coveredCount >= 1 && itemPreview.endMonth) {
+                              return (
+                                <p key={item.id} className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                  {prefix}Nominal {formatRupiah(parsedAmt)} melunasi {itemPreview.coveredCount} bulan (
+                                  {itemPreview.coveredCount === 1
+                                    ? formatMonthLabel(item.billingMonth)
+                                    : `${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(itemPreview.endMonth)}`}
+                                  )
+                                  {itemPreview.remainderForNextMonth > 0
+                                    ? ` + sisa saldo ${formatRupiah(itemPreview.remainderForNextMonth)} untuk bulan berikutnya`
+                                    : '.'}
+                                </p>
+                              );
+                            }
+                            return null;
+                          }
+
+                          if (splitDuesDraft.items.length > 1 || parsedAmt > 0) {
+                            return (
+                              <p key={item.id} className="font-medium text-slate-600 dark:text-slate-300">
+                                {prefix}
+                                {getCategoryLabel(item.category)} · {formatMonthLabel(item.billingMonth)}
+                                {item.periodMonths > 1 ? ` (${item.periodMonths} Bulan)` : ''}
+                                {parsedAmt > 0 ? `: ${formatRupiah(parsedAmt)}` : ' (nominal belum diisi)'}
+                              </p>
+                            );
+                          }
+                          return null;
+                        })}
+                      </div>
+                    );
+                  })()}
+              </div>
+
+              <div
+                role="tabpanel"
+                aria-label={duesFormTab === 'tunggal' ? 'Pembayaran Iuran RT' : 'Pembayaran Iuran +'}
+                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4"
+              >
+              {formError && (
+                <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3.5 text-sm text-red-700 dark:text-red-300">
+                  {formError}
+                </div>
+              )}
+
+              {duesFormTab === 'tunggal' ? (
+                <>
+                  {isResidentIuranRt && myPaidCoverage.isReferenceMonthPaid && myPaidCoverage.streakEndMonth && (
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                      Iuran Anda sudah lunas hingga {formatMonthLabel(myPaidCoverage.streakEndMonth)} ({myPaidCoverage.totalPaidMonths} bulan terbayar). Pembayaran lanjutan otomatis dimulai dari {formatMonthLabel(myPaidCoverage.nextUnpaidMonth)}.
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        {isResidentIuranRt ? 'Mulai Bulan Tagihan' : 'Bulan Pembayaran'}
+                      </label>
+                      <input
+                        type="month"
+                        value={billingMonth}
+                        onChange={(e) => {
+                          const nextMonth = e.target.value;
+                          setBillingMonth(nextMonth);
+                          if (isResidentIuranRt) {
+                            const nextTarget = calculatePeriodDuesTarget(
+                              profile,
+                              transactions,
+                              nextMonth,
+                              periodMonths
+                            );
+                            setAmount(formatNominalInput(nextTarget.totalAmount));
+                          }
+                        }}
+                        required
+                        className="w-full max-w-full min-w-0 min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Periode Pembayaran
+                      </label>
+                      <DownwardSelect
+                        value={String(periodMonths)}
+                        ariaLabel="Periode Pembayaran"
+                        onChange={(val) => {
+                          const nextPeriod = Number(val) || 1;
+                          setPeriodMonths(nextPeriod);
+                          const nextTarget = calculatePeriodDuesTarget(
+                            profile,
+                            transactions,
+                            billingMonth,
+                            nextPeriod
+                          );
+                          setAmount(formatNominalInput(nextTarget.totalAmount));
+                        }}
+                        options={Array.from({ length: 12 }, (_, idx) => {
+                          const mCount = idx + 1;
+                          return {
+                            value: String(mCount),
+                            label:
+                              mCount === 1
+                                ? '1 Bulan'
+                                : mCount === 3
+                                ? '3 Bulan (Triwulan)'
+                                : mCount === 6
+                                ? '6 Bulan (1 Semester)'
+                                : mCount === 12
+                                ? '12 Bulan (1 Tahun)'
+                                : `${mCount} Bulan`,
+                          };
+                        })}
+                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        {selectedMonthSummary.shortfall > 0 &&
+                        selectedMonthSummary.shortfall < selectedMonthSummary.tariff &&
+                        periodMonths === 1
+                          ? `Kurang Bayar ${formatRupiah(selectedMonthSummary.shortfall)}`
+                          : `Tarif ${selectedMonthSummary.familyStatus === 'khusus' ? 'Khusus' : 'Umum'}`}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={amount}
+                        onChange={(e) => setAmount(formatNominalInput(e.target.value))}
+                        placeholder="120.000"
+                        required
+                        className="w-full min-w-0 min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                      />
+                    </div>
+
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Metode Pembayaran
+                      </label>
+                      <DownwardSelect
+                        value={paymentMethod}
+                        ariaLabel="Metode Pembayaran"
+                        onChange={(val) => setPaymentMethod(val as PaymentMethod)}
+                        options={[
+                          { value: 'transfer', label: 'Transfer' },
+                          { value: 'tunai', label: 'Tunai' },
+                        ]}
+                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {paymentMethod === 'transfer' && rtSettings.bankAccountNumber && (
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                        Rekening RT: {rtSettings.bankName || 'Bank'}{' '}
+                        <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
+                          {rtSettings.bankAccountNumber}
+                        </span>{' '}
+                        an. {rtSettings.bankAccountHolder || 'Kas RT'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => triggerActionClick('copy', () => void handleCopyAccount())}
+                        className={`w-full sm:w-auto min-h-[40px] sm:min-h-[42px] px-3.5 rounded-xl border font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap shrink-0 cursor-pointer touch-manipulation select-none active:scale-[0.98] ${
+                          copiedBank || clickedAction === 'copy'
+                            ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                            : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                        }`}
+                      >
+                        {copiedBank ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white shrink-0" />
+                            <span>Disalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                            <span>Salin Rekening</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                      Unggah Foto Bukti Pembayaran / Kwitansi
+                    </label>
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                      <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                        <label
+                          onClick={() => triggerActionClick('camera', () => {})}
+                          className={`min-h-[48px] px-3.5 sm:px-4 rounded-xl border border-dashed font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all touch-manipulation select-none active:scale-[0.98] ${
+                            clickedAction === 'camera'
+                              ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                              : 'bg-white dark:bg-slate-800/40 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                          }`}
+                        >
+                          <Camera className="w-4 h-4 shrink-0" />
+                          <span>{proofImageData ? 'Foto Ulang' : 'Ambil Foto'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={(e) => void handleFileChange(e)}
+                            className="hidden"
+                          />
+                        </label>
+
+                        <label
+                          onClick={() => triggerActionClick('gallery', () => {})}
+                          className={`min-h-[48px] px-3.5 sm:px-4 rounded-xl border border-dashed font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all touch-manipulation select-none active:scale-[0.98] ${
+                            clickedAction === 'gallery'
+                              ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                              : 'bg-white dark:bg-slate-800/40 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                          }`}
+                        >
+                          <ImageIcon className="w-4 h-4 shrink-0" />
+                          <span>{proofImageData ? 'Ganti Galeri' : 'Pilih Galeri'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleFileChange(e)}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      {proofImageData && (
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={proofImageData}
+                            alt="Pratinjau bukti transfer"
+                            className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImage(proofImageData)}
+                            className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            Perbesar Foto
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                      Catatan Tambahan (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={250}
+                      placeholder="Transfer dari rekening atas nama Budi"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  {splitHasIuranRt && myPaidCoverage.isReferenceMonthPaid && myPaidCoverage.streakEndMonth && (
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                      Iuran Anda sudah lunas hingga {formatMonthLabel(myPaidCoverage.streakEndMonth)} ({myPaidCoverage.totalPaidMonths} bulan terbayar). Pembayaran lanjutan otomatis dimulai dari {formatMonthLabel(myPaidCoverage.nextUnpaidMonth)}.
+                    </div>
+                  )}
+
+                  {/* 1. Metode Pembayaran */}
+                  <div className="min-w-0">
+                    <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                      Metode Pembayaran
+                    </label>
+                    <DownwardSelect
+                      value={splitDuesDraft.paymentMethod}
+                      ariaLabel="Metode Pembayaran"
+                      onChange={(val) =>
+                        setSplitDuesDraft((prev) => ({
+                          ...prev,
+                          paymentMethod: val as PaymentMethod,
+                        }))
+                      }
+                      options={[
+                        { value: 'transfer', label: 'Transfer' },
+                        { value: 'tunai', label: 'Tunai' },
+                      ]}
+                      className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                    />
+                  </div>
+
+                  {/* 2. Rekening RT + Salin Rekening (hanya muncul saat Transfer) */}
+                  {splitDuesDraft.paymentMethod === 'transfer' && rtSettings.bankAccountNumber && (
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                        Rekening RT: {rtSettings.bankName || 'Bank'}{' '}
+                        <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
+                          {rtSettings.bankAccountNumber}
+                        </span>{' '}
+                        an. {rtSettings.bankAccountHolder || 'Kas RT'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => triggerActionClick('copy', () => void handleCopyAccount())}
+                        className={`w-full sm:w-auto min-h-[40px] sm:min-h-[42px] px-3.5 rounded-xl border font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap shrink-0 cursor-pointer touch-manipulation select-none active:scale-[0.98] ${
+                          copiedBank || clickedAction === 'copy'
+                            ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                            : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                        }`}
+                      >
+                        {copiedBank ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white shrink-0" />
+                            <span>Disalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                            <span>Salin Rekening</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 3. Tombol Tambah Kategori (tengah, tepat di atas blok kategori) */}
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleAddSplitCategory}
+                      className="min-h-[42px] px-4 rounded-xl border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 hover:bg-blue-600 dark:hover:bg-blue-600 hover:border-blue-600 dark:hover:border-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation select-none active:scale-[0.98]"
+                    >
+                      <Plus className="w-4 h-4 shrink-0" />
+                      <span>Tambah Kategori</span>
+                    </button>
+                  </div>
+
+                  {/* 5. Blok-Blok Pembayaran Kategori */}
+                  <div className="space-y-3">
+                    {splitDuesDraft.items.map((item, idx) => {
+                      const itemIsIuran = isResidentDuesCategory(item.category);
+                      const itemMonthSummary = itemIsIuran
+                        ? getResidentMonthDuesSummary(profile, transactions, item.billingMonth)
+                        : null;
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-slate-900/50 p-3.5 sm:p-4 space-y-3"
+                        >
+                          {splitDuesDraft.items.length > 1 && (
+                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800">
+                              <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                                Kategori #{idx + 1}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSplitItem(item.id)}
+                                aria-label={`Hapus kategori #${idx + 1}`}
+                                className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/50 hover:border-red-200 dark:hover:border-red-800 hover:text-red-600 dark:hover:text-red-400 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Hapus</span>
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                            <div className="min-w-0">
+                              <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                                Kategori
+                              </label>
+                              <DownwardSelect
+                                value={item.category}
+                                ariaLabel={`Kategori Pembayaran ${idx + 1}`}
+                                onChange={(val) => {
+                                  const nextCat = val as TransactionCategory;
+                                  const wasIuran = isResidentDuesCategory(item.category);
+                                  const willBeIuran = isResidentDuesCategory(nextCat);
+                                  if (willBeIuran) {
+                                    const nextTarget = calculatePeriodDuesTarget(
+                                      profile,
+                                      transactions,
+                                      item.billingMonth,
+                                      item.periodMonths
+                                    );
+                                    handleUpdateSplitItem(item.id, {
+                                      category: nextCat,
+                                      amount: formatNominalInput(nextTarget.totalAmount),
+                                    });
+                                  } else {
+                                    handleUpdateSplitItem(item.id, {
+                                      category: nextCat,
+                                      amount: wasIuran ? '' : item.amount,
+                                    });
+                                  }
+                                }}
+                                groups={residentPaymentCategoryGroups}
+                                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                                Catatan Tambahan (Opsional)
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={250}
+                                placeholder="Transfer dari rekening atas nama Budi"
+                                value={item.notes}
+                                onChange={(e) =>
+                                  handleUpdateSplitItem(item.id, { notes: e.target.value })
+                                }
+                                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                            <div className="min-w-0">
+                              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                {itemIsIuran ? 'Mulai Bulan Tagihan' : 'Mulai Bulan Pembayaran'}
+                              </label>
+                              <input
+                                type="month"
+                                value={item.billingMonth}
+                                onChange={(e) => {
+                                  const nextMonth = e.target.value;
+                                  if (itemIsIuran) {
+                                    const nextTarget = calculatePeriodDuesTarget(
+                                      profile,
+                                      transactions,
+                                      nextMonth,
+                                      item.periodMonths
+                                    );
+                                    handleUpdateSplitItem(item.id, {
+                                      billingMonth: nextMonth,
+                                      amount: formatNominalInput(nextTarget.totalAmount),
+                                    });
+                                  } else {
+                                    handleUpdateSplitItem(item.id, {
+                                      billingMonth: nextMonth,
+                                    });
+                                  }
+                                }}
+                                required
+                                className="w-full max-w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs sm:text-sm"
+                              />
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                Periode Pembayaran
+                              </label>
+                              <DownwardSelect
+                                value={String(item.periodMonths)}
+                                ariaLabel={`Periode Pembayaran ${idx + 1}`}
+                                onChange={(val) => {
+                                  const nextPeriod = Number(val) || 1;
+                                  if (itemIsIuran) {
+                                    const nextTarget = calculatePeriodDuesTarget(
+                                      profile,
+                                      transactions,
+                                      item.billingMonth,
+                                      nextPeriod
+                                    );
+                                    handleUpdateSplitItem(item.id, {
+                                      periodMonths: nextPeriod,
+                                      amount: formatNominalInput(nextTarget.totalAmount),
+                                    });
+                                  } else {
+                                    handleUpdateSplitItem(item.id, {
+                                      periodMonths: nextPeriod,
+                                    });
+                                  }
+                                }}
+                                options={Array.from({ length: 12 }, (_, mIdx) => {
+                                  const mCount = mIdx + 1;
+                                  return {
+                                    value: String(mCount),
+                                    label:
+                                      mCount === 1
+                                        ? '1 Bulan'
+                                        : mCount === 3
+                                        ? '3 Bulan (Triwulan)'
+                                        : mCount === 6
+                                        ? '6 Bulan (1 Semester)'
+                                        : mCount === 12
+                                        ? '12 Bulan (1 Tahun)'
+                                        : `${mCount} Bulan`,
+                                  };
+                                })}
+                                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs sm:text-sm"
+                              />
+                            </div>
+
+                            <div className="min-w-0">
+                              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                {itemIsIuran && itemMonthSummary
+                                  ? itemMonthSummary.shortfall > 0 &&
+                                    itemMonthSummary.shortfall < itemMonthSummary.tariff &&
+                                    item.periodMonths === 1
+                                    ? `Kurang Bayar ${formatRupiah(itemMonthSummary.shortfall)}`
+                                    : `Tarif ${itemMonthSummary.familyStatus === 'khusus' ? 'Khusus' : 'Umum'}`
+                                  : 'Nominal (Rp)'}
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={item.amount}
+                                onChange={(e) =>
+                                  handleUpdateSplitItem(item.id, {
+                                    amount: formatNominalInput(e.target.value),
+                                  })
+                                }
+                                placeholder={itemIsIuran ? '120.000' : '50.000'}
+                                required
+                                className="w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-mono-num"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 6. Unggah Foto Bukti Pembayaran / Kwitansi */}
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                      Unggah Foto Bukti Pembayaran / Kwitansi
+                    </label>
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                      <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                        <label
+                          onClick={() => triggerActionClick('camera', () => {})}
+                          className={`min-h-[48px] px-3.5 sm:px-4 rounded-xl border border-dashed font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all touch-manipulation select-none active:scale-[0.98] ${
+                            clickedAction === 'camera'
+                              ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                              : 'bg-white dark:bg-slate-800/40 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                          }`}
+                        >
+                          <Camera className="w-4 h-4 shrink-0" />
+                          <span>{splitDuesDraft.proofImageData ? 'Foto Ulang' : 'Ambil Foto'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={(e) => void handleFileChange(e)}
+                            className="hidden"
+                          />
+                        </label>
+
+                        <label
+                          onClick={() => triggerActionClick('gallery', () => {})}
+                          className={`min-h-[48px] px-3.5 sm:px-4 rounded-xl border border-dashed font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all touch-manipulation select-none active:scale-[0.98] ${
+                            clickedAction === 'gallery'
+                              ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                              : 'bg-white dark:bg-slate-800/40 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                          }`}
+                        >
+                          <ImageIcon className="w-4 h-4 shrink-0" />
+                          <span>{splitDuesDraft.proofImageData ? 'Ganti Galeri' : 'Pilih Galeri'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleFileChange(e)}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      {splitDuesDraft.proofImageData && (
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={splitDuesDraft.proofImageData}
+                            alt="Pratinjau bukti transfer"
+                            className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImage(splitDuesDraft.proofImageData)}
+                            className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            Perbesar Foto
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              </div>
+
+              <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex justify-end gap-2.5 sm:gap-3 shrink-0 pb-safe">
+                <CancelButton
+                  disabled={submitting}
+                  onClick={() => {
+                    setShowDuesForm(false);
+                    onCloseInitialPaymentModal?.();
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl text-sm"
+                >
+                  Batal
+                </CancelButton>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  onClick={() => triggerActionClick('kirim', () => {})}
+                  className={`min-h-[44px] px-5 sm:px-6 rounded-xl border text-sm font-semibold transition-all cursor-pointer touch-manipulation select-none enabled:active:scale-[0.98] disabled:opacity-55 ${
+                    clickedAction === 'kirim' || submitting
+                      ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white enabled:hover:bg-emerald-700 dark:enabled:hover:bg-emerald-700 enabled:hover:border-emerald-700 dark:enabled:hover:border-emerald-700 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-emerald-700 dark:enabled:active:bg-emerald-700 enabled:active:border-emerald-700 dark:enabled:active:border-emerald-700 enabled:active:text-white dark:enabled:active:text-white'
+                  }`}
+                >
+                  {submitting ? 'Mengirim...' : 'Kirim Pembayaran'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Create Income/Expense/Transfer Modal for 5 Financial Accounts */}
+      {canManageKas && showAdminEntryForm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Catat Transaksi Akun Keuangan"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+        >
+          <div className="w-full sm:max-w-2xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto">
+            <div className="sm:hidden pt-3 pb-1 flex justify-center shrink-0">
+              <span className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+            </div>
+
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    adminType === 'transfer'
+                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                      : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {adminType === 'transfer' ? (
+                    <ArrowLeftRight className="w-4 h-4" />
+                  ) : (
+                    renderAccountIcon(activeAccountMeta.id, 'w-4 h-4')
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {adminType === 'transfer'
+                      ? 'Catat Transaksi · Pindah Buku'
+                      : isScopedCoordinator && assignedCoordinatorAccount
+                      ? `Catat Transaksi · ${getCoordinatorActivityMeta(assignedCoordinatorAccount)?.koordLabel || activeAccountMeta.label}`
+                      : `Catat Transaksi · ${activeAccountMeta.label}`}
+                  </h2>
+                  <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {adminType === 'transfer'
+                      ? isScopedCoordinator && assignedCoordinatorAccount
+                        ? `Pemindahan saldo 1 arah dari ${getPaymentMethodLabel(assignedCoordinatorAccount)} ke Keu. RT`
+                        : 'Pemindahan saldo antar akun keuangan (contoh: Keu. RT ↔ Pinjaman / Kegiatan)'
+                      : isScopedCoordinator && assignedCoordinatorAccount
+                      ? `Pencatatan khusus akun & kategori kegiatan ${getCoordinatorActivityMeta(assignedCoordinatorAccount)?.activityName || ''}`
+                      : activeAccountMeta.description}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setShowAdminEntryForm(false)}
+                aria-label="Tutup formulir transaksi"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleAdminEntrySubmit(e)}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              {/* Frozen 3-Tab Flow Toggle: Penerimaan vs Pengeluaran vs Pindah Buku */}
+              <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+                <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                  Jenis Transaksi
+                </label>
+                <div
+                  className={`grid ${
+                    canRecordIncomeOrVerify ? 'grid-cols-3' : 'grid-cols-2'
+                  } gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800`}
+                >
+                  {canRecordIncomeOrVerify && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormError(null);
+                        setFormSuccess(null);
+                        setAdminType('income');
+                        const isValidIncomeCat = adminIncomeCategoryGroups.some((g) =>
+                          g.items.some((item) => item.id === adminCategory)
+                        );
+                        const nextCat =
+                          !categoryManuallyEdited || !isValidIncomeCat
+                            ? getDefaultCategoryForAccount(normalizeTransferAccount(adminMethod), 'income')
+                            : adminCategory;
+                        if (!categoryManuallyEdited || !isValidIncomeCat) {
+                          setAdminCategory(nextCat);
+                        }
+                        if (nextCat === 'iuran_rt' && selectedAdminResident) {
+                          applyIuranRtAutoFields(
+                            selectedAdminResident,
+                            adminMonth,
+                            adminPeriodMonths,
+                            titleManuallyEdited
+                          );
+                        }
+                      }}
+                      className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                        adminType === 'income'
+                          ? 'bg-emerald-700 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-800 active:text-white'
+                      }`}
+                    >
+                      <ArrowDownLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                      <span>Penerimaan</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormError(null);
+                      setFormSuccess(null);
+                      const wasIuranRt = adminType === 'income' && adminCategory === 'iuran_rt';
+                      setAdminType('expense');
+                      setAdminResidentUid('');
+                      const isValidExpenseCat = effectiveAdminExpenseCategoryGroups.some((g) =>
+                        g.items.some((item) => item.id === adminCategory)
+                      );
+                      if (isCoordinatorExpenseRestricted && !isValidExpenseCat) {
+                        setAdminCategory(
+                          effectiveAdminExpenseCategoryGroups[0]?.items[0]?.id ||
+                            'kegiatan_biaya_pelaksanaan'
+                        );
+                      } else if (!isCoordinatorExpenseRestricted && (!categoryManuallyEdited || !isValidExpenseCat)) {
+                        setAdminCategory(
+                          getDefaultCategoryForAccount(normalizeTransferAccount(adminMethod), 'expense')
+                        );
+                      }
+                      if (wasIuranRt) {
+                        setAdminAmount('');
+                        if (!titleManuallyEdited) setAdminTitle('');
+                      }
+                    }}
+                    className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                      adminType === 'expense'
+                        ? 'bg-rose-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-rose-600 dark:hover:bg-rose-600 hover:text-white dark:hover:text-white active:bg-rose-700 active:text-white'
+                    }`}
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span>Pengeluaran</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormError(null);
+                      setFormSuccess(null);
+                      if (isScopedCoordinator && assignedCoordinatorAccount) {
+                        setTransferFrom(assignedCoordinatorAccount);
+                        setTransferTo('keu_rt');
+                      } else {
+                        const activeAcc = normalizeTransferAccount(adminMethod);
+                        const validFrom = accountSummaries.allById[activeAcc]
+                          ? activeAcc
+                          : 'keu_rt';
+                        setTransferFrom(validFrom);
+                        if (transferTo === validFrom || !accountSummaries.allById[transferTo]) {
+                          const fallbackTo =
+                            allTransferAccountIds.find((id) => id !== validFrom) || 'pinjaman';
+                          setTransferTo(fallbackTo);
+                        }
+                      }
+                      setTransferPaymentMethod(
+                        adminMethod === 'transfer' ? 'transfer' : 'tunai'
+                      );
+                      setAdminType('transfer');
+                    }}
+                    className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                      adminType === 'transfer'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-blue-600 dark:hover:bg-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:text-white'
+                    }`}
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span>Pindah Buku</span>
+                  </button>
+                </div>
+
+                {adminType === 'income' && (
+                  <div
+                    role="tablist"
+                    aria-label="Jenis Pencatatan Penerimaan"
+                    className="mt-2.5 grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={adminIncomeMode === 'tunggal'}
+                      onClick={() => {
+                        setFormError(null);
+                        setFormSuccess(null);
+                        setAdminIncomeMode('tunggal');
+                      }}
+                      className={`min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center transition-all cursor-pointer touch-manipulation select-none ${
+                        adminIncomeMode === 'tunggal'
+                          ? 'bg-emerald-700 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-800 active:text-white'
+                      }`}
+                    >
+                      Tunggal
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={adminIncomeMode === 'pisah'}
+                      onClick={() => {
+                        setFormError(null);
+                        setFormSuccess(null);
+                        setAdminIncomeMode('pisah');
+                        if (selectedAdminResident) {
+                          setAdminSplitDraft((prev) => ({
+                            ...prev,
+                            items: prev.items.map((it) => {
+                              if (isResidentDuesCategory(it.category)) {
+                                if (parseNominalInput(it.amount) > 0) return it;
+                                return getSyncedSplitItemForResident(
+                                  it,
+                                  selectedAdminResident,
+                                  currentMonth
+                                );
+                              }
+                              if (isActivityIncomeCategory(it.category)) {
+                                return getSyncedSplitItemForResident(
+                                  it,
+                                  selectedAdminResident,
+                                  it.billingMonth
+                                );
+                              }
+                              return it;
+                            }),
+                          }));
+                        }
+                      }}
+                      className={`min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center transition-all cursor-pointer touch-manipulation select-none ${
+                        adminIncomeMode === 'pisah'
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-blue-600 dark:hover:bg-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:text-white'
+                      }`}
+                    >
+                      Pisah
+                    </button>
+                  </div>
+                )}
+
+                {/* Frozen Status Pembayaran Sebelumnya & Sinkronisasi Rencana — Iuran RT */}
+                {adminType === 'income' &&
+                  adminIncomeMode === 'tunggal' &&
+                  isAdminIuranRt &&
+                  selectedAdminResident &&
+                  adminDuesTarget &&
+                  selectedAdminMonthSummary &&
+                  selectedAdminCurrentLedger &&
+                  selectedAdminTargetLedger && (
+                    <div className="mt-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 sm:p-3 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                        <span>
+                          {selectedAdminResident.displayName} ({selectedAdminResident.houseBlock || '-'}) ·{' '}
+                          {FAMILY_STATUS_LABELS[selectedAdminMonthSummary.familyStatus]}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                            selectedAdminCurrentCoverage?.isReferenceMonthPaid
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                              : selectedAdminCurrentLedger.status === 'kurang_bayar'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300'
+                              : selectedAdminCurrentLedger.status === 'menunggu'
+                              ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-300'
+                              : 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-300'
+                          }`}
+                        >
+                          {selectedAdminCurrentCoverage?.isReferenceMonthPaid &&
+                          selectedAdminCurrentCoverage.streakEndMonth
+                            ? `Lunas s/d ${formatMonthLabel(selectedAdminCurrentCoverage.streakEndMonth)}`
+                            : selectedAdminCurrentLedger.status === 'kurang_bayar'
+                            ? `Kurang Bayar ${formatMonthLabel(currentMonth)}`
+                            : selectedAdminCurrentLedger.status === 'menunggu'
+                            ? `Menunggu Verifikasi (${formatMonthLabel(currentMonth)})`
+                            : `Belum Bayar ${formatMonthLabel(currentMonth)}`}
+                        </span>
+                      </div>
+
+                      <div className="text-slate-600 dark:text-slate-300 space-y-0.5">
+                        <p>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            Status Sebelumnya:
+                          </span>{' '}
+                          {selectedAdminCurrentCoverage && selectedAdminCurrentCoverage.totalPaidMonths > 0
+                            ? `Total ${selectedAdminCurrentCoverage.totalPaidMonths} bulan lunas tercatat`
+                            : 'Belum ada riwayat pelunasan Iuran RT sebelumnya'}
+                          {selectedAdminTargetLedger.totalEffective > 0 &&
+                            selectedAdminTargetLedger.shortfall > 0 && (
+                              <>
+                                {' '}· Sudah masuk {formatRupiah(selectedAdminTargetLedger.totalEffective)} di{' '}
+                                {formatMonthLabel(adminMonth)} (sisa kekurangan{' '}
+                                <span className="font-mono-num font-bold text-amber-700 dark:text-amber-400">
+                                  {formatRupiah(selectedAdminTargetLedger.shortfall)}
+                                </span>
+                                )
+                              </>
+                            )}
+                          {selectedAdminTargetLedger.pendingPaid > 0 && (
+                            <>
+                              {' '}· Ada {formatRupiah(selectedAdminTargetLedger.pendingPaid)} menunggu verifikasi di{' '}
+                              {formatMonthLabel(adminMonth)}
+                            </>
+                          )}
+                          .
+                        </p>
+                        <p>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            Rencana Tersinkron:
+                          </span>{' '}
+                          {adminPeriodMonths === 1
+                            ? formatMonthLabel(adminMonth)
+                            : `${formatMonthLabel(adminMonth)} – ${formatMonthLabel(adminDuesTarget.endMonth)} (${adminPeriodMonths} Bulan)`}{' '}
+                          · Target{' '}
+                          <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                            {formatRupiah(adminDuesTarget.totalAmount)}
+                          </span>
+                          {selectedAdminResident.registryId && !residents.some((r) => r.uid === selectedAdminResident.uid)
+                            ? ' · Warga belum registrasi akun (otomatis terhubung saat mendaftar).'
+                            : ' · Otomatis tercatat di akun aplikasi warga.'}
+                        </p>
+                      </div>
+
+                      {selectedAdminCoverage?.isReferenceMonthPaid && selectedAdminCoverage.streakEndMonth && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-amber-800 dark:text-amber-300 font-medium">
+                          <span>
+                            Bulan {formatMonthLabel(adminMonth)} sudah Lunas (s/d {formatMonthLabel(selectedAdminCoverage.streakEndMonth)}).
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextStart = selectedAdminCoverage.nextUnpaidMonth;
+                              setAdminMonth(nextStart);
+                              applyIuranRtAutoFields(
+                                selectedAdminResident,
+                                nextStart,
+                                adminPeriodMonths,
+                                titleManuallyEdited
+                              );
+                            }}
+                            className="underline font-bold cursor-pointer hover:text-emerald-700 dark:hover:text-emerald-300"
+                          >
+                            Sinkronkan ke {formatMonthLabel(selectedAdminCoverage.nextUnpaidMonth)}
+                          </button>
+                        </div>
+                      )}
+                      {parsedAdminAmount > 0 && adminDuesPreview && adminDuesPreview.coveredCount === 0 && adminDuesPreview.shortfallInStartMonth > 0 && (
+                        <p className="font-semibold text-amber-700 dark:text-amber-400">
+                          Nominal ({formatRupiah(parsedAdminAmount)}) masih kurang {formatRupiah(adminDuesPreview.shortfallInStartMonth)} dari tarif bulan {formatMonthLabel(adminMonth)} (tercatat Kurang Bayar).
+                        </p>
+                      )}
+                      {parsedAdminAmount > 0 && adminDuesPreview && adminDuesPreview.coveredCount >= 1 && adminDuesPreview.endMonth && (
+                        <p className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          Melunasi {adminDuesPreview.coveredCount} bulan (
+                          {adminDuesPreview.coveredCount === 1
+                            ? formatMonthLabel(adminMonth)
+                            : `${formatMonthLabel(adminMonth)} – ${formatMonthLabel(adminDuesPreview.endMonth)}`}
+                          )
+                          {adminDuesPreview.remainderForNextMonth > 0
+                            ? ` + sisa saldo ${formatRupiah(adminDuesPreview.remainderForNextMonth)} untuk bulan berikutnya`
+                            : '.'}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                {/* Frozen Status Pembayaran Sebelumnya & Sinkronisasi Rencana — Kategori Kegiatan (Tab Tunggal) */}
+                {adminType === 'income' &&
+                  adminIncomeMode === 'tunggal' &&
+                  !isAdminIuranRt &&
+                  isActivityIncomeCategory(adminCategory) &&
+                  selectedAdminResident &&
+                  selectedResidentCategoryHistory && (
+                    <div className="mt-2.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 p-2.5 sm:p-3 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                        <span>
+                          {selectedAdminResident.displayName} ({selectedAdminResident.houseBlock || '-'}) ·{' '}
+                          {selectedResidentCategoryHistory.categoryLabel}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                            selectedResidentCategoryHistory.monthApprovedTotal > 0
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                              : selectedResidentCategoryHistory.monthPendingTotal > 0
+                              ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-300'
+                              : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {selectedResidentCategoryHistory.monthApprovedTotal > 0
+                            ? `Sudah Bayar ${formatMonthLabel(adminMonth)}`
+                            : selectedResidentCategoryHistory.monthPendingTotal > 0
+                            ? `Menunggu Verifikasi ${formatMonthLabel(adminMonth)}`
+                            : `Belum Bayar ${formatMonthLabel(adminMonth)}`}
+                        </span>
+                      </div>
+
+                      <div className="text-slate-600 dark:text-slate-300 space-y-0.5">
+                        <p>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            Status Sebelumnya:
+                          </span>{' '}
+                          {selectedResidentCategoryHistory.totalCount > 0 ? (
+                            <>
+                              {selectedResidentCategoryHistory.totalCount} transaksi tercatat · Total disetujui{' '}
+                              <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                                {formatRupiah(selectedResidentCategoryHistory.approvedTotal)}
+                              </span>
+                              {selectedResidentCategoryHistory.pendingTotal > 0 && (
+                                <>
+                                  {' '}· Menunggu{' '}
+                                  <span className="font-mono-num font-bold text-sky-700 dark:text-sky-300">
+                                    {formatRupiah(selectedResidentCategoryHistory.pendingTotal)}
+                                  </span>
+                                </>
+                              )}
+                              {selectedResidentCategoryHistory.latestTx && (
+                                <>
+                                  {' '}· Terakhir {formatMonthLabel(selectedResidentCategoryHistory.latestTx.billingMonth)} (
+                                  {formatRupiah(selectedResidentCategoryHistory.latestTx.amount)})
+                                </>
+                              )}
+                              .
+                            </>
+                          ) : (
+                            <>
+                              Belum ada riwayat pembayaran {selectedResidentCategoryHistory.categoryLabel} sebelumnya untuk warga ini.
+                            </>
+                          )}
+                        </p>
+
+                        {selectedResidentCategoryHistory.paidMonths.length > 0 && (
+                          <p>
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              Bulan Tercatat:
+                            </span>{' '}
+                            {selectedResidentCategoryHistory.paidMonths
+                              .slice(0, 4)
+                              .map((m) => formatMonthLabel(m))
+                              .join(', ')}
+                            {selectedResidentCategoryHistory.paidMonths.length > 4
+                              ? ` (+${selectedResidentCategoryHistory.paidMonths.length - 4} bulan lainnya)`
+                              : ''}
+                          </p>
+                        )}
+
+                        <p>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            Rencana Pembayaran:
+                          </span>{' '}
+                          {formatMonthLabel(adminMonth)}
+                          {parsedAdminAmount > 0 ? (
+                            <>
+                              {' '}· Nominal{' '}
+                              <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                                {formatRupiah(parsedAdminAmount)}
+                              </span>{' '}
+                              (Akumulasi kategori menjadi{' '}
+                              <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                                {formatRupiah(
+                                  selectedResidentCategoryHistory.approvedTotal + parsedAdminAmount
+                                )}
+                              </span>
+                              )
+                            </>
+                          ) : (
+                            ' · Masukkan nominal untuk melihat total akumulasi.'
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                        {selectedResidentCategoryHistory.isSelectedMonthPaid &&
+                          selectedResidentCategoryHistory.nextSuggestedMonth !== adminMonth && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextM = selectedResidentCategoryHistory.nextSuggestedMonth;
+                                setAdminMonth(nextM);
+                                if (!titleManuallyEdited) {
+                                  setAdminTitle(
+                                    `${selectedResidentCategoryHistory.categoryLabel} ${formatMonthLabel(nextM)} · ${selectedAdminResident.displayName}`
+                                  );
+                                }
+                              }}
+                              className="underline font-bold text-amber-800 dark:text-amber-300 cursor-pointer hover:text-sky-700 dark:hover:text-sky-300"
+                            >
+                              Bulan {formatMonthLabel(adminMonth)} sudah ada pembayaran — Sinkronkan ke{' '}
+                              {formatMonthLabel(selectedResidentCategoryHistory.nextSuggestedMonth)}
+                            </button>
+                          )}
+                        {selectedResidentCategoryHistory.latestTx && parsedAdminAmount === 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAdminAmount(
+                                formatNominalInput(selectedResidentCategoryHistory.latestTx!.amount)
+                              )
+                            }
+                            className="underline font-bold text-sky-700 dark:text-sky-300 cursor-pointer hover:text-emerald-700 dark:hover:text-emerald-300"
+                          >
+                            Gunakan nominal terakhir ({formatRupiah(selectedResidentCategoryHistory.latestTx.amount)})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                {/* Frozen Status Pembayaran Sebelumnya & Sinkronisasi Rencana — Tab Pisah (Iuran RT & Kegiatan) */}
+                {adminType === 'income' &&
+                  adminIncomeMode === 'pisah' &&
+                  selectedAdminResident &&
+                  (() => {
+                    const trackedSplitItems = adminSplitDraft.items
+                      .map((item, idx) => ({ item, idx }))
+                      .filter(({ item }) => isStatusTrackedIncomeCategory(item.category));
+
+                    if (trackedSplitItems.length === 0) return null;
+
+                    const hasIuranItem = trackedSplitItems.some(({ item }) =>
+                      isResidentDuesCategory(item.category)
+                    );
+                    const firstTrackedMonth = trackedSplitItems[0]?.item.billingMonth || currentMonth;
+                    const residentFamStatus = getResidentFamilyStatusForMonth(
+                      selectedAdminResident,
+                      firstTrackedMonth,
+                      transactions
+                    );
+
+                    return (
+                      <div
+                        className={`mt-2.5 rounded-xl border p-2.5 sm:p-3 text-xs space-y-2 max-h-44 overflow-y-auto no-scrollbar ${
+                          hasIuranItem
+                            ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-sky-50/80 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-100 pb-1 border-b border-slate-200/70 dark:border-slate-700/60">
+                          <span>
+                            {selectedAdminResident.displayName} ({selectedAdminResident.houseBlock || '-'}) ·{' '}
+                            {FAMILY_STATUS_LABELS[residentFamStatus]}
+                          </span>
+                          <span className="font-mono-num text-emerald-700 dark:text-emerald-400">
+                            Total Pisah ({adminSplitDraft.items.length}): {formatRupiah(adminSplitGrandTotal)}
+                          </span>
+                        </div>
+
+                        <div className="divide-y divide-slate-200/70 dark:divide-slate-700/60 space-y-2">
+                          {trackedSplitItems.map(({ item, idx }, listIdx) => {
+                            const itemIsIuran = isResidentDuesCategory(item.category);
+                            const parsedItemAmt = parseNominalInput(item.amount);
+                            const itemLabelPrefix =
+                              adminSplitDraft.items.length > 1 ? `#${idx + 1} ` : '';
+
+                            if (itemIsIuran) {
+                              const itemCurrentCoverage = getResidentPaidMonthsCoverage(
+                                selectedAdminResident,
+                                transactions,
+                                currentMonth
+                              );
+                              const itemCurrentLedger = calculateResidentLedger(
+                                selectedAdminResident,
+                                transactions,
+                                currentMonth
+                              );
+                              const itemTargetLedger = calculateResidentLedger(
+                                selectedAdminResident,
+                                transactions,
+                                item.billingMonth
+                              );
+                              const itemSelectedCoverage = getResidentPaidMonthsCoverage(
+                                selectedAdminResident,
+                                transactions,
+                                item.billingMonth
+                              );
+                              const itemTarget = calculatePeriodDuesTarget(
+                                selectedAdminResident,
+                                transactions,
+                                item.billingMonth,
+                                item.periodMonths
+                              );
+                              const itemPreview =
+                                parsedItemAmt > 0
+                                  ? previewPaymentPeriodCoverage(
+                                      selectedAdminResident,
+                                      transactions,
+                                      item.billingMonth,
+                                      parsedItemAmt
+                                    )
+                                  : null;
+
+                              return (
+                                <div key={item.id} className={`${listIdx > 0 ? 'pt-2' : ''} space-y-1`}>
+                                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                                    <span>{itemLabelPrefix}IURAN RT</span>
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                        itemCurrentCoverage.isReferenceMonthPaid
+                                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                                          : itemCurrentLedger.status === 'kurang_bayar'
+                                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300'
+                                          : itemCurrentLedger.status === 'menunggu'
+                                          ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-300'
+                                          : 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      {itemCurrentCoverage.isReferenceMonthPaid &&
+                                      itemCurrentCoverage.streakEndMonth
+                                        ? `Lunas s/d ${formatMonthLabel(itemCurrentCoverage.streakEndMonth)}`
+                                        : itemCurrentLedger.status === 'kurang_bayar'
+                                        ? `Kurang Bayar ${formatMonthLabel(currentMonth)}`
+                                        : itemCurrentLedger.status === 'menunggu'
+                                        ? `Menunggu Verifikasi (${formatMonthLabel(currentMonth)})`
+                                        : `Belum Bayar ${formatMonthLabel(currentMonth)}`}
+                                    </span>
+                                  </div>
+
+                                  <div className="text-slate-600 dark:text-slate-300 space-y-0.5">
+                                    <p>
+                                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                        Status Sebelumnya:
+                                      </span>{' '}
+                                      {itemCurrentCoverage.totalPaidMonths > 0
+                                        ? `Total ${itemCurrentCoverage.totalPaidMonths} bulan lunas tercatat`
+                                        : 'Belum ada riwayat pelunasan Iuran RT sebelumnya'}
+                                      {itemTargetLedger.totalEffective > 0 &&
+                                        itemTargetLedger.shortfall > 0 && (
+                                          <>
+                                            {' '}· Sudah masuk {formatRupiah(itemTargetLedger.totalEffective)} di{' '}
+                                            {formatMonthLabel(item.billingMonth)} (sisa kekurangan{' '}
+                                            <span className="font-mono-num font-bold text-amber-700 dark:text-amber-400">
+                                              {formatRupiah(itemTargetLedger.shortfall)}
+                                            </span>
+                                            )
+                                          </>
+                                        )}
+                                      {itemTargetLedger.pendingPaid > 0 && (
+                                        <>
+                                          {' '}· Ada {formatRupiah(itemTargetLedger.pendingPaid)} menunggu verifikasi di{' '}
+                                          {formatMonthLabel(item.billingMonth)}
+                                        </>
+                                      )}
+                                      .
+                                    </p>
+                                    <p>
+                                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                        Rencana Tersinkron:
+                                      </span>{' '}
+                                      {item.periodMonths === 1
+                                        ? formatMonthLabel(item.billingMonth)
+                                        : `${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(itemTarget.endMonth)} (${item.periodMonths} Bulan)`}{' '}
+                                      · Target{' '}
+                                      <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                                        {formatRupiah(itemTarget.totalAmount)}
+                                      </span>
+                                    </p>
+                                  </div>
+
+                                  {itemSelectedCoverage.isReferenceMonthPaid &&
+                                    itemSelectedCoverage.streakEndMonth && (
+                                      <div className="flex flex-wrap items-center justify-between gap-2 text-amber-800 dark:text-amber-300 font-medium">
+                                        <span>
+                                          Bulan {formatMonthLabel(item.billingMonth)} sudah Lunas (s/d{' '}
+                                          {formatMonthLabel(itemSelectedCoverage.streakEndMonth)}).
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const nextStart = itemSelectedCoverage.nextUnpaidMonth;
+                                            const nextTarget = calculatePeriodDuesTarget(
+                                              selectedAdminResident,
+                                              transactions,
+                                              nextStart,
+                                              item.periodMonths
+                                            );
+                                            handleUpdateAdminSplitItem(item.id, {
+                                              billingMonth: nextStart,
+                                              amount: formatNominalInput(nextTarget.totalAmount),
+                                            });
+                                          }}
+                                          className="underline font-bold cursor-pointer hover:text-emerald-700 dark:hover:text-emerald-300"
+                                        >
+                                          Sinkronkan ke {formatMonthLabel(itemSelectedCoverage.nextUnpaidMonth)}
+                                        </button>
+                                      </div>
+                                    )}
+                                  {itemPreview &&
+                                    itemPreview.coveredCount === 0 &&
+                                    itemPreview.shortfallInStartMonth > 0 && (
+                                      <p className="font-semibold text-amber-700 dark:text-amber-400">
+                                        Nominal ({formatRupiah(parsedItemAmt)}) masih kurang{' '}
+                                        {formatRupiah(itemPreview.shortfallInStartMonth)} dari tarif bulan{' '}
+                                        {formatMonthLabel(item.billingMonth)} (tercatat Kurang Bayar).
+                                      </p>
+                                    )}
+                                  {itemPreview && itemPreview.coveredCount >= 1 && itemPreview.endMonth && (
+                                    <p className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                      Melunasi {itemPreview.coveredCount} bulan (
+                                      {itemPreview.coveredCount === 1
+                                        ? formatMonthLabel(item.billingMonth)
+                                        : `${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(itemPreview.endMonth)}`}
+                                      )
+                                      {itemPreview.remainderForNextMonth > 0
+                                        ? ` + sisa saldo ${formatRupiah(itemPreview.remainderForNextMonth)} untuk bulan berikutnya`
+                                        : '.'}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            }
+
+                            const itemHistory = computeResidentCategoryHistory(
+                              selectedAdminResident,
+                              item.category,
+                              item.billingMonth
+                            );
+
+                            return (
+                              <div key={item.id} className={`${listIdx > 0 ? 'pt-2' : ''} space-y-1`}>
+                                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                                  <span>
+                                    {itemLabelPrefix}
+                                    {itemHistory.categoryLabel}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                      itemHistory.monthApprovedTotal > 0
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                                        : itemHistory.monthPendingTotal > 0
+                                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-300'
+                                        : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {itemHistory.monthApprovedTotal > 0
+                                      ? `Sudah Bayar ${formatMonthLabel(item.billingMonth)}`
+                                      : itemHistory.monthPendingTotal > 0
+                                      ? `Menunggu Verifikasi ${formatMonthLabel(item.billingMonth)}`
+                                      : `Belum Bayar ${formatMonthLabel(item.billingMonth)}`}
+                                  </span>
+                                </div>
+
+                                <div className="text-slate-600 dark:text-slate-300 space-y-0.5">
+                                  <p>
+                                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                      Status Sebelumnya:
+                                    </span>{' '}
+                                    {itemHistory.totalCount > 0 ? (
+                                      <>
+                                        {itemHistory.totalCount} transaksi tercatat · Total disetujui{' '}
+                                        <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                                          {formatRupiah(itemHistory.approvedTotal)}
+                                        </span>
+                                        {itemHistory.pendingTotal > 0 && (
+                                          <>
+                                            {' '}· Menunggu{' '}
+                                            <span className="font-mono-num font-bold text-sky-700 dark:text-sky-300">
+                                              {formatRupiah(itemHistory.pendingTotal)}
+                                            </span>
+                                          </>
+                                        )}
+                                        {itemHistory.latestTx && (
+                                          <>
+                                            {' '}· Terakhir {formatMonthLabel(itemHistory.latestTx.billingMonth)} (
+                                            {formatRupiah(itemHistory.latestTx.amount)})
+                                          </>
+                                        )}
+                                        .
+                                      </>
+                                    ) : (
+                                      <>
+                                        Belum ada riwayat pembayaran {itemHistory.categoryLabel} sebelumnya untuk warga ini.
+                                      </>
+                                    )}
+                                  </p>
+
+                                  {itemHistory.paidMonths.length > 0 && (
+                                    <p>
+                                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                        Bulan Tercatat:
+                                      </span>{' '}
+                                      {itemHistory.paidMonths
+                                        .slice(0, 4)
+                                        .map((m) => formatMonthLabel(m))
+                                        .join(', ')}
+                                      {itemHistory.paidMonths.length > 4
+                                        ? ` (+${itemHistory.paidMonths.length - 4} bulan lainnya)`
+                                        : ''}
+                                    </p>
+                                  )}
+
+                                  <p>
+                                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                      Rencana Pembayaran:
+                                    </span>{' '}
+                                    {item.periodMonths > 1
+                                      ? `${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(
+                                          addMonthsToYearMonth(item.billingMonth, item.periodMonths - 1)
+                                        )} (${item.periodMonths} Bulan)`
+                                      : formatMonthLabel(item.billingMonth)}
+                                    {parsedItemAmt > 0 ? (
+                                      <>
+                                        {' '}· Nominal{' '}
+                                        <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                                          {formatRupiah(parsedItemAmt)}
+                                        </span>{' '}
+                                        (Akumulasi menjadi{' '}
+                                        <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                                          {formatRupiah(itemHistory.approvedTotal + parsedItemAmt)}
+                                        </span>
+                                        )
+                                      </>
+                                    ) : (
+                                      ' · Masukkan nominal untuk melihat total akumulasi.'
+                                    )}
+                                  </p>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                                  {itemHistory.isSelectedMonthPaid &&
+                                    itemHistory.nextSuggestedMonth !== item.billingMonth && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateAdminSplitItem(item.id, {
+                                            billingMonth: itemHistory.nextSuggestedMonth,
+                                          })
+                                        }
+                                        className="underline font-bold text-amber-800 dark:text-amber-300 cursor-pointer hover:text-sky-700 dark:hover:text-sky-300"
+                                      >
+                                        Bulan {formatMonthLabel(item.billingMonth)} sudah ada pembayaran — Sinkronkan ke{' '}
+                                        {formatMonthLabel(itemHistory.nextSuggestedMonth)}
+                                      </button>
+                                    )}
+                                  {itemHistory.latestTx && parsedItemAmt === 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateAdminSplitItem(item.id, {
+                                          amount: formatNominalInput(itemHistory.latestTx!.amount),
+                                        })
+                                      }
+                                      className="underline font-bold text-sky-700 dark:text-sky-300 cursor-pointer hover:text-emerald-700 dark:hover:text-emerald-300"
+                                    >
+                                      Gunakan nominal terakhir ({formatRupiah(itemHistory.latestTx.amount)})
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+              </div>
+
+              <div
+                ref={adminFormScrollRef}
+                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4"
+              >
+                {formError && (
+                  <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3.5 text-sm text-red-700 dark:text-red-300">
+                    {formError}
+                  </div>
+                )}
+
+                {formSuccess && (
+                  <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3.5 text-sm font-medium text-emerald-900 dark:text-emerald-200">
+                    {formSuccess}
+                  </div>
+                )}
+
+                {adminType === 'transfer' ? (
+                  <>
+                    {isScopedCoordinator && assignedCoordinatorAccount && (
+                      <div className="rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 px-3.5 py-2.5 text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
+                        <strong>Pindah Buku Koordinator (1 Arah):</strong> Hanya dapat memindahkan dana dari akun{' '}
+                        <strong>{getPaymentMethodLabel(assignedCoordinatorAccount)}</strong> menuju{' '}
+                        <strong>Keu. RT</strong>.
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-11 gap-3 items-end">
+                      <div className="sm:col-span-5">
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Dari Akun (Sumber)
+                        </label>
+                        {isScopedCoordinator && assignedCoordinatorAccount ? (
+                          <div className="w-full min-h-[46px] px-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/40 text-slate-900 dark:text-slate-100 text-sm font-semibold flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              {getPaymentMethodLabel(assignedCoordinatorAccount)}
+                            </span>
+                            <span className="font-mono-num text-xs text-indigo-700 dark:text-indigo-300 shrink-0">
+                              {formatRupiah(
+                                accountSummaries.allById[assignedCoordinatorAccount]?.balance || 0
+                              )}
+                            </span>
+                          </div>
+                        ) : (
+                          <DownwardSelect
+                            value={transferFrom}
+                            ariaLabel="Dari Akun"
+                            onChange={(val) => {
+                              const nextFrom = val as TransferAccountId;
+                              setTransferFrom(nextFrom);
+                              setAdminMethod(nextFrom);
+                              if (nextFrom === transferTo) {
+                                const fallbackTo =
+                                  allTransferAccountIds.find((id) => id !== nextFrom) || 'pinjaman';
+                                setTransferTo(fallbackTo);
+                              }
+                            }}
+                            groups={[
+                              {
+                                label: 'AKUN KEUANGAN',
+                                options: accountSummaries.accounts.map((acc) => ({
+                                  value: acc.meta.id,
+                                  label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                                })),
+                              },
+                              ...(accountSummaries.coordinatorAccounts.length > 0
+                                ? [
+                                    {
+                                      label: 'AKUN KEGIATAN',
+                                      options: accountSummaries.coordinatorAccounts.map((coord) => ({
+                                        value: coord.meta.id,
+                                        label: `${coord.meta.label} (${formatRupiah(coord.balance)})`,
+                                      })),
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-1 flex justify-center">
+                        <button
+                          type="button"
+                          disabled={Boolean(isScopedCoordinator && assignedCoordinatorAccount)}
+                          onClick={() => {
+                            if (isScopedCoordinator && assignedCoordinatorAccount) return;
+                            const prevFrom = transferFrom;
+                            setTransferFrom(transferTo);
+                            setTransferTo(prevFrom);
+                            setAdminMethod(transferTo);
+                          }}
+                          title={
+                            isScopedCoordinator
+                              ? 'Pindah buku koordinator hanya 1 arah ke Keu. RT'
+                              : 'Tukar akun sumber & tujuan'
+                          }
+                          aria-label="Tukar akun sumber dan tujuan"
+                          className="min-h-[42px] sm:min-h-[46px] px-3 sm:px-0 sm:w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:bg-blue-600 dark:hover:bg-blue-600 hover:border-blue-600 dark:hover:border-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:border-blue-700 active:text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white dark:disabled:hover:bg-slate-950 disabled:hover:border-slate-300 dark:disabled:hover:border-slate-700 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-300 shadow-xs inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer touch-manipulation select-none active:scale-[0.98]"
+                        >
+                          <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                          <span className="sm:hidden">Tukar Akun</span>
+                        </button>
+                      </div>
+
+                      <div className="sm:col-span-5">
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Ke Akun (Tujuan)
+                        </label>
+                        {isScopedCoordinator && assignedCoordinatorAccount ? (
+                          <div className="w-full min-h-[46px] px-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/40 text-slate-900 dark:text-slate-100 text-sm font-semibold flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              {getPaymentMethodLabel('keu_rt')}
+                            </span>
+                            <span className="font-mono-num text-xs text-emerald-700 dark:text-emerald-300 shrink-0">
+                              {formatRupiah(accountSummaries.byId['keu_rt']?.balance || 0)}
+                            </span>
+                          </div>
+                        ) : (
+                          <DownwardSelect
+                            value={transferTo}
+                            ariaLabel="Ke Akun"
+                            onChange={(val) => {
+                              const nextTo = val as TransferAccountId;
+                              setTransferTo(nextTo);
+                              if (nextTo === transferFrom) {
+                                const fallbackFrom =
+                                  allTransferAccountIds.find((id) => id !== nextTo) || 'keu_rt';
+                                setTransferFrom(fallbackFrom);
+                                setAdminMethod(fallbackFrom);
+                              }
+                            }}
+                            groups={[
+                              {
+                                label: 'AKUN KEUANGAN',
+                                options: accountSummaries.accounts.map((acc) => ({
+                                  value: acc.meta.id,
+                                  label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                                  disabled: acc.meta.id === transferFrom,
+                                })),
+                              },
+                              ...(accountSummaries.coordinatorAccounts.length > 0
+                                ? [
+                                    {
+                                      label: 'AKUN KEGIATAN',
+                                      options: accountSummaries.coordinatorAccounts.map((coord) => ({
+                                        value: coord.meta.id,
+                                        label: `${coord.meta.label} (${formatRupiah(coord.balance)})`,
+                                        disabled: coord.meta.id === transferFrom,
+                                      })),
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Metode Pembayaran
+                      </label>
+                      <DownwardSelect
+                        value={transferPaymentMethod}
+                        ariaLabel="Metode Pembayaran"
+                        onChange={(val) => setTransferPaymentMethod(val as 'transfer' | 'tunai')}
+                        options={[
+                          { value: 'transfer', label: 'Transfer' },
+                          { value: 'tunai', label: 'Tunai' },
+                        ]}
+                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Nominal (Rp)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          required
+                          placeholder="0"
+                          value={adminAmount}
+                          onChange={(e) => setAdminAmount(formatNominalInput(e.target.value))}
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Bulan Buku
+                        </label>
+                        <input
+                          type="month"
+                          value={adminMonth}
+                          onChange={(e) => setAdminMonth(e.target.value)}
+                          required
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Impact Preview */}
+                    {(() => {
+                      const fromSummary = accountSummaries.allById[effectiveTransferFromAccount];
+                      const toSummary = accountSummaries.allById[effectiveTransferToAccount];
+                      const fromBalance = fromSummary?.balance || 0;
+                      const fromBalanceLabel = fromSummary?.meta.balanceLabel || 'Saldo';
+                      const fromAccountTitle = getPaymentMethodLabel(effectiveTransferFromAccount);
+                      const toBalance = toSummary?.balance || 0;
+                      const toBalanceLabel = toSummary?.meta.balanceLabel || 'Saldo';
+                      const toAccountTitle = getPaymentMethodLabel(effectiveTransferToAccount);
+
+                      return (
+                        <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2 text-xs">
+                          <p className="font-bold text-slate-800 dark:text-slate-200">
+                            Pratinjau Dampak Saldo Akun
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
+                              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                {fromAccountTitle} · {fromBalanceLabel}
+                              </p>
+                              <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                {formatRupiah(fromBalance)}
+                                {parsedAdminAmount > 0 && (
+                                  <span
+                                    className={
+                                      transferPreviewSpecs.fromDelta >= 0
+                                        ? ' text-emerald-700 dark:text-emerald-400'
+                                        : ' text-rose-600 dark:text-rose-400'
+                                    }
+                                  >
+                                    {' '}→{' '}
+                                    {formatRupiah(fromBalance + transferPreviewSpecs.fromDelta)}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                            <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
+                              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                {toAccountTitle} · {toBalanceLabel}
+                              </p>
+                              <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                {formatRupiah(toBalance)}
+                                {parsedAdminAmount > 0 && (
+                                  <span
+                                    className={
+                                      transferPreviewSpecs.toDelta >= 0
+                                        ? ' text-emerald-700 dark:text-emerald-400'
+                                        : ' text-rose-600 dark:text-rose-400'
+                                    }
+                                  >
+                                    {' '}→{' '}
+                                    {formatRupiah(toBalance + transferPreviewSpecs.toDelta)}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+                          {transferPreviewSpecs.toType === 'income' && (
+                            <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 leading-snug">
+                              Tercatat sebagai <strong>Penerimaan</strong> di akun{' '}
+                              <strong>{toAccountTitle}</strong> dan keluar dari akun{' '}
+                              <strong>{fromAccountTitle}</strong> pada Riwayat Transaksi.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Keterangan Pindah Buku (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={110}
+                        placeholder={transferPreviewSpecs.defaultTitle}
+                        value={adminTitle}
+                        onChange={(e) => setAdminTitle(e.target.value)}
+                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Catatan (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={250}
+                        value={adminNotes}
+                        onChange={(e) => setAdminNotes(e.target.value)}
+                        placeholder="Nomor referensi transfer / keterangan pindah buku"
+                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+                  </>
+                ) : adminType === 'income' && adminIncomeMode === 'pisah' ? (
+                  <>
+                    {/* 1. Metode Pembayaran & Nama Warga */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                      <div className="min-w-0">
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Metode Pembayaran
+                        </label>
+                        <DownwardSelect
+                          value={adminMethod === 'transfer' ? 'transfer' : 'tunai'}
+                          ariaLabel="Metode Pembayaran"
+                          onChange={(val) => {
+                            const nextMethod = val as PaymentMethod;
+                            setAdminMethod(nextMethod);
+                            setAccountManuallyEdited(true);
+                          }}
+                          options={[
+                            { value: 'transfer', label: 'Transfer' },
+                            { value: 'tunai', label: 'Tunai' },
+                          ]}
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+
+                      <div className="min-w-0">
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Nama Warga
+                        </label>
+                        <DownwardSelect
+                          value={adminResidentUid}
+                          ariaLabel="Nama Warga"
+                          searchable
+                          searchPlaceholder="Cari nama warga atau blok..."
+                          placeholder="— Pilih Nama Warga —"
+                          onChange={(val) => {
+                            setFormError(null);
+                            setAdminResidentUid(val);
+                            const nextRes =
+                              duesParticipantResidentList.find((r) => r.uid === val) || null;
+                            setAdminSplitDraft((prev) => ({
+                              ...prev,
+                              items: prev.items.map((it) =>
+                                getSyncedSplitItemForResident(it, nextRes, currentMonth)
+                              ),
+                            }));
+                            if (nextRes && isAdminIuranRt) {
+                              syncResidentIuranPayment(
+                                nextRes,
+                                currentMonth,
+                                adminPeriodMonths,
+                                titleManuallyEdited
+                              );
+                            }
+                          }}
+                          options={[
+                            {
+                              value: '',
+                              label: '— Pilih Nama Warga —',
+                            },
+                            ...duesParticipantResidentList.map((r) => ({
+                              value: r.uid,
+                              label: `${r.displayName} (${r.houseBlock || '-'})`,
+                            })),
+                          ]}
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    {/* 2. Rekening RT + Salin Rekening (hanya muncul saat Rekening Bank) */}
+                    {normalizeTransferAccount(adminMethod) === 'bank' && rtSettings.bankAccountNumber && (
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                          Rekening RT: {rtSettings.bankName || 'Bank'}{' '}
+                          <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
+                            {rtSettings.bankAccountNumber}
+                          </span>{' '}
+                          an. {rtSettings.bankAccountHolder || 'Kas RT'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => triggerActionClick('copy', () => void handleCopyAccount())}
+                          className={`w-full sm:w-auto min-h-[40px] sm:min-h-[42px] px-3.5 rounded-xl border font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap shrink-0 cursor-pointer touch-manipulation select-none active:scale-[0.98] ${
+                            copiedBank || clickedAction === 'copy'
+                              ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                              : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                          }`}
+                        >
+                          {copiedBank ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white shrink-0" />
+                              <span>Disalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                              <span>Salin Rekening</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* 4. Tombol Tambah Kategori (tengah, tepat di atas blok kategori) */}
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        onClick={handleAddAdminSplitCategory}
+                        className="min-h-[42px] px-4 rounded-xl border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 hover:bg-blue-600 dark:hover:bg-blue-600 hover:border-blue-600 dark:hover:border-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation select-none active:scale-[0.98]"
+                      >
+                        <Plus className="w-4 h-4 shrink-0" />
+                        <span>Tambah Kategori</span>
+                      </button>
+                    </div>
+
+                    {/* 5. Blok-Blok Pembayaran Kategori */}
+                    <div className="space-y-3">
+                      {adminSplitDraft.items.map((item, idx) => {
+                        const itemIsIuran = isResidentDuesCategory(item.category);
+                        const itemMonthSummary =
+                          itemIsIuran && selectedAdminResident
+                            ? getResidentMonthDuesSummary(
+                                selectedAdminResident,
+                                transactions,
+                                item.billingMonth
+                              )
+                            : null;
+
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-slate-900/50 p-3.5 sm:p-4 space-y-3"
+                          >
+                            {adminSplitDraft.items.length > 1 && (
+                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-800">
+                                <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                                  Kategori #{idx + 1}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveAdminSplitItem(item.id)}
+                                  aria-label={`Hapus kategori #${idx + 1}`}
+                                  className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/50 hover:border-red-200 dark:hover:border-red-800 hover:text-red-600 dark:hover:text-red-400 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Hapus</span>
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                              <div className="min-w-0">
+                                <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                                  Kategori
+                                </label>
+                                <DownwardSelect
+                                  value={item.category}
+                                  ariaLabel={`Kategori Pembayaran ${idx + 1}`}
+                                  onChange={(val) => {
+                                    const nextCat = val as TransactionCategory;
+                                    const wasIuran = isResidentDuesCategory(item.category);
+                                    const baseUpdatedItem: SplitDuesItem = {
+                                      ...item,
+                                      category: nextCat,
+                                      amount: wasIuran ? '' : item.amount,
+                                    };
+                                    const syncedItem = getSyncedSplitItemForResident(
+                                      baseUpdatedItem,
+                                      selectedAdminResident,
+                                      currentMonth
+                                    );
+                                    handleUpdateAdminSplitItem(item.id, {
+                                      category: syncedItem.category,
+                                      billingMonth: syncedItem.billingMonth,
+                                      amount: syncedItem.amount,
+                                    });
+                                  }}
+                                  groups={adminIncomeSelectGroups}
+                                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                                />
+                              </div>
+
+                              <div className="min-w-0">
+                                <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                                  Catatan Tambahan (Opsional)
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={250}
+                                  placeholder="Nomor kwitansi, nama pihak terkait, atau catatan"
+                                  value={item.notes}
+                                  onChange={(e) =>
+                                    handleUpdateAdminSplitItem(item.id, { notes: e.target.value })
+                                  }
+                                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                              <div className="min-w-0">
+                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                  {itemIsIuran ? 'Mulai Bulan Tagihan' : 'Mulai Bulan Pembayaran'}
+                                </label>
+                                <input
+                                  type="month"
+                                  value={item.billingMonth}
+                                  onChange={(e) => {
+                                    const nextMonth = e.target.value;
+                                    if (itemIsIuran && selectedAdminResident) {
+                                      const nextTarget = calculatePeriodDuesTarget(
+                                        selectedAdminResident,
+                                        transactions,
+                                        nextMonth,
+                                        item.periodMonths
+                                      );
+                                      handleUpdateAdminSplitItem(item.id, {
+                                        billingMonth: nextMonth,
+                                        amount: formatNominalInput(nextTarget.totalAmount),
+                                      });
+                                    } else {
+                                      handleUpdateAdminSplitItem(item.id, {
+                                        billingMonth: nextMonth,
+                                      });
+                                    }
+                                  }}
+                                  required
+                                  className="w-full max-w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs sm:text-sm"
+                                />
+                              </div>
+
+                              <div className="min-w-0">
+                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                  Periode Pembayaran
+                                </label>
+                                <DownwardSelect
+                                  value={String(item.periodMonths)}
+                                  ariaLabel={`Periode Pembayaran ${idx + 1}`}
+                                  onChange={(val) => {
+                                    const nextPeriod = Number(val) || 1;
+                                    if (itemIsIuran && selectedAdminResident) {
+                                      const nextTarget = calculatePeriodDuesTarget(
+                                        selectedAdminResident,
+                                        transactions,
+                                        item.billingMonth,
+                                        nextPeriod
+                                      );
+                                      handleUpdateAdminSplitItem(item.id, {
+                                        periodMonths: nextPeriod,
+                                        amount: formatNominalInput(nextTarget.totalAmount),
+                                      });
+                                    } else {
+                                      handleUpdateAdminSplitItem(item.id, {
+                                        periodMonths: nextPeriod,
+                                      });
+                                    }
+                                  }}
+                                  options={Array.from({ length: 12 }, (_, mIdx) => {
+                                    const mCount = mIdx + 1;
+                                    return {
+                                      value: String(mCount),
+                                      label:
+                                        mCount === 1
+                                          ? '1 Bulan'
+                                          : mCount === 3
+                                          ? '3 Bulan (Triwulan)'
+                                          : mCount === 6
+                                          ? '6 Bulan (1 Semester)'
+                                          : mCount === 12
+                                          ? '12 Bulan (1 Tahun)'
+                                          : `${mCount} Bulan`,
+                                    };
+                                  })}
+                                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs sm:text-sm"
+                                />
+                              </div>
+
+                              <div className="min-w-0">
+                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                  {itemIsIuran
+                                    ? itemMonthSummary
+                                      ? itemMonthSummary.shortfall > 0 &&
+                                        itemMonthSummary.shortfall < itemMonthSummary.tariff &&
+                                        item.periodMonths === 1
+                                        ? `Kurang Bayar ${formatRupiah(itemMonthSummary.shortfall)}`
+                                        : `Tarif ${itemMonthSummary.familyStatus === 'khusus' ? 'Khusus' : 'Umum'}`
+                                      : 'Tarif'
+                                    : 'Nominal (Rp)'}
+                                </label>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={item.amount}
+                                  onChange={(e) =>
+                                    handleUpdateAdminSplitItem(item.id, {
+                                      amount: formatNominalInput(e.target.value),
+                                    })
+                                  }
+                                  placeholder={itemIsIuran ? '120.000' : '50.000'}
+                                  required
+                                  className="w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-mono-num"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* 6. Unggah Foto Bukti Pembayaran / Kwitansi */}
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Unggah Foto Bukti Pembayaran / Kwitansi
+                      </label>
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                          <label
+                            onClick={() => triggerActionClick('camera', () => {})}
+                            className={`min-h-[48px] px-3.5 sm:px-4 rounded-xl border border-dashed font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all touch-manipulation select-none active:scale-[0.98] ${
+                              clickedAction === 'camera'
+                                ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                                : 'bg-white dark:bg-slate-800/40 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                            }`}
+                          >
+                            <Camera className="w-4 h-4 shrink-0" />
+                            <span>{adminSplitDraft.proofImageData ? 'Foto Ulang' : 'Ambil Foto'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onChange={(e) => void handleAdminSplitFileChange(e)}
+                              className="hidden"
+                            />
+                          </label>
+
+                          <label
+                            onClick={() => triggerActionClick('gallery', () => {})}
+                            className={`min-h-[48px] px-3.5 sm:px-4 rounded-xl border border-dashed font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all touch-manipulation select-none active:scale-[0.98] ${
+                              clickedAction === 'gallery'
+                                ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                                : 'bg-white dark:bg-slate-800/40 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-white hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 dark:active:bg-emerald-700 active:border-emerald-700 dark:active:border-emerald-700 active:text-white dark:active:text-white'
+                            }`}
+                          >
+                            <ImageIcon className="w-4 h-4 shrink-0" />
+                            <span>{adminSplitDraft.proofImageData ? 'Ganti Galeri' : 'Pilih Galeri'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => void handleAdminSplitFileChange(e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+
+                        {adminSplitDraft.proofImageData && (
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={adminSplitDraft.proofImageData}
+                              alt="Pratinjau bukti pembayaran"
+                              className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                            />
+                            <div className="flex flex-col items-start gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewImage(adminSplitDraft.proofImageData)}
+                                className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                              >
+                                Perbesar Foto
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAdminSplitDraft((prev) => ({ ...prev, proofImageData: '' }))
+                                }
+                                className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                Hapus Foto
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Nama Warga & Kategori */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                      {adminType === 'income' && (
+                        <div>
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Nama Warga
+                          </label>
+                          <DownwardSelect
+                            value={adminResidentUid}
+                            ariaLabel="Nama Warga"
+                            searchable
+                            searchPlaceholder="Cari nama warga atau blok..."
+                            placeholder={isAdminIuranRt ? '— Pilih Nama Warga —' : '— Umum / Pengurus RT —'}
+                            onChange={(val) => {
+                              setFormError(null);
+                              setAdminResidentUid(val);
+                              const nextRes = duesParticipantResidentList.find((r) => r.uid === val) || null;
+                              if (isAdminIuranRt) {
+                                if (nextRes) {
+                                  syncResidentIuranPayment(
+                                    nextRes,
+                                    currentMonth,
+                                    adminPeriodMonths,
+                                    titleManuallyEdited
+                                  );
+                                } else {
+                                  setAdminAmount('');
+                                  if (!titleManuallyEdited) setAdminTitle('');
+                                }
+                              } else if (nextRes) {
+                                syncResidentNonIuranPayment(
+                                  nextRes,
+                                  adminCategory,
+                                  currentMonth,
+                                  titleManuallyEdited
+                                );
+                              } else if (!titleManuallyEdited) {
+                                setAdminTitle('');
+                              }
+                            }}
+                            options={[
+                              {
+                                value: '',
+                                label: isAdminIuranRt ? '— Pilih Nama Warga —' : '— Umum / Pengurus RT —',
+                              },
+                              ...duesParticipantResidentList.map((r) => ({
+                                value: r.uid,
+                                label: `${r.displayName} (${r.houseBlock || '-'})`,
+                              })),
+                            ]}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        </div>
+                      )}
+
+                      <div className={adminType === 'expense' ? 'sm:col-span-2' : ''}>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Kategori
+                        </label>
+                        <DownwardSelect
+                          value={adminCategory}
+                          ariaLabel="Kategori Transaksi"
+                          onChange={(val) => {
+                            const nextCat = val as TransactionCategory;
+                            const wasIuranRt = adminCategory === 'iuran_rt';
+                            setAdminCategory(nextCat);
+                            setCategoryManuallyEdited(true);
+                            if (adminType === 'income' && nextCat === 'iuran_rt' && selectedAdminResident) {
+                              syncResidentIuranPayment(
+                                selectedAdminResident,
+                                currentMonth,
+                                adminPeriodMonths,
+                                titleManuallyEdited
+                              );
+                            } else if (adminType === 'income' && nextCat !== 'iuran_rt') {
+                              if (wasIuranRt) {
+                                setAdminAmount('');
+                              }
+                              if (selectedAdminResident) {
+                                syncResidentNonIuranPayment(
+                                  selectedAdminResident,
+                                  nextCat,
+                                  currentMonth,
+                                  titleManuallyEdited
+                                );
+                              } else if (wasIuranRt && !titleManuallyEdited) {
+                                setAdminTitle('');
+                              }
+                            }
+                          }}
+                          groups={(adminType === 'expense'
+                            ? effectiveAdminExpenseCategoryGroups
+                            : adminIncomeCategoryGroups
+                          ).map((group) => ({
+                            label: group.groupLabel,
+                            options: group.items.map((item) => ({
+                              value: item.id,
+                              label: item.label,
+                            })),
+                          }))}
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Account Hint */}
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+                      <div>
+                        <span className="font-bold text-slate-900 dark:text-slate-100">
+                          {activeAccountMeta.label} · {adminType === 'income' ? activeAccountMeta.incomeLabel : activeAccountMeta.expenseLabel}:
+                        </span>{' '}
+                        {adminType === 'income' ? activeAccountMeta.incomeHint : activeAccountMeta.expenseHint}
+                      </div>
+                      {isCoordinatorAccountId(adminMethod) && (
+                        <div className="font-mono-num font-semibold text-indigo-700 dark:text-indigo-300">
+                          {activeAccountMeta.balanceLabel}: {formatRupiah(accountSummaries.coordinatorBalances[adminMethod] || 0)}
+                          {parsedAdminAmount > 0 && (
+                            <span
+                              className={
+                                adminType === 'income'
+                                  ? ' text-emerald-700 dark:text-emerald-400'
+                                  : ' text-rose-600 dark:text-rose-400'
+                              }
+                            >
+                              {' '}→{' '}
+                              {formatRupiah(
+                                (accountSummaries.coordinatorBalances[adminMethod] || 0) +
+                                  (adminType === 'income' ? parsedAdminAmount : -parsedAdminAmount)
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Bulan Tagihan, Metode Pembayaran, Periode & Tarif/Nominal */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          {isAdminIuranRt ? 'Mulai Bulan Tagihan' : 'Bulan Buku'}
+                        </label>
+                        <input
+                          type="month"
+                          value={adminMonth}
+                          onChange={(e) => {
+                            const nextMonth = e.target.value;
+                            setAdminMonth(nextMonth);
+                            if (isAdminIuranRt && selectedAdminResident) {
+                              applyIuranRtAutoFields(
+                                selectedAdminResident,
+                                nextMonth,
+                                adminPeriodMonths,
+                                titleManuallyEdited
+                              );
+                            } else if (
+                              adminType === 'income' &&
+                              !isAdminIuranRt &&
+                              selectedAdminResident &&
+                              !titleManuallyEdited
+                            ) {
+                              setAdminTitle(
+                                `${getCategoryLabel(adminCategory)} ${formatMonthLabel(nextMonth)} · ${selectedAdminResident.displayName}`
+                              );
+                            }
+                          }}
+                          required
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Metode Pembayaran
+                        </label>
+                        <DownwardSelect
+                          value="tunai"
+                          ariaLabel="Metode Pembayaran"
+                          onChange={(val) => {
+                            if (val === 'transfer') return;
+                            const nextMethod = val as PaymentMethod;
+                            const nextAcc = normalizeTransferAccount(nextMethod);
+                            setAdminMethod(nextMethod);
+                            setAccountManuallyEdited(true);
+                            if (isCoordinatorExpenseRestricted && adminType === 'expense') {
+                              const isValidCoordCat = effectiveAdminExpenseCategoryGroups.some((g) =>
+                                g.items.some((item) => item.id === adminCategory)
+                              );
+                              if (!isValidCoordCat) {
+                                setAdminCategory(
+                                  effectiveAdminExpenseCategoryGroups[0]?.items[0]?.id ||
+                                    'kegiatan_biaya_pelaksanaan'
+                                );
+                              }
+                            } else if (!categoryManuallyEdited) {
+                              const nextCat = getDefaultCategoryForAccount(nextAcc, adminType);
+                              setAdminCategory(nextCat);
+                              if (adminType === 'income' && nextCat === 'iuran_rt' && selectedAdminResident) {
+                                syncResidentIuranPayment(
+                                  selectedAdminResident,
+                                  currentMonth,
+                                  adminPeriodMonths,
+                                  titleManuallyEdited
+                                );
+                              }
+                            }
+                          }}
+                          options={[
+                            { value: 'transfer', label: 'Transfer', disabled: true },
+                            { value: 'tunai', label: 'Tunai' },
+                          ]}
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+
+                      {isAdminIuranRt && (
+                        <div>
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Periode Iuran
+                          </label>
+                          <DownwardSelect
+                            value={String(adminPeriodMonths)}
+                            ariaLabel="Periode Iuran"
+                            onChange={(val) => {
+                              const nextPeriod = Number(val) || 1;
+                              setAdminPeriodMonths(nextPeriod);
+                              if (selectedAdminResident) {
+                                applyIuranRtAutoFields(
+                                  selectedAdminResident,
+                                  adminMonth,
+                                  nextPeriod,
+                                  titleManuallyEdited
+                                );
+                              }
+                            }}
+                            options={Array.from({ length: 12 }, (_, idx) => {
+                              const mCount = idx + 1;
+                              return {
+                                value: String(mCount),
+                                label:
+                                  mCount === 1
+                                    ? '1 Bulan'
+                                    : mCount === 3
+                                    ? '3 Bulan (Triwulan)'
+                                    : mCount === 6
+                                    ? '6 Bulan (1 Semester)'
+                                    : mCount === 12
+                                    ? '12 Bulan (1 Tahun)'
+                                    : `${mCount} Bulan`,
+                              };
+                            })}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        </div>
+                      )}
+
+                      <div className={isAdminIuranRt ? '' : 'sm:col-span-2'}>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          {isAdminIuranRt
+                            ? selectedAdminMonthSummary
+                              ? `Tarif ${
+                                  selectedAdminMonthSummary.familyStatus === 'khusus' ? 'Khusus' : 'Umum'
+                                }`
+                              : 'Tarif'
+                            : 'Nominal (Rp)'}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          required
+                          placeholder={isAdminIuranRt ? '120.000' : '100.000'}
+                          value={adminAmount}
+                          onChange={(e) => setAdminAmount(formatNominalInput(e.target.value))}
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Keterangan Transaksi
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={110}
+                        placeholder={
+                          isAdminIuranRt
+                            ? 'Contoh: Iuran RT Tunai Bulan Ini'
+                            : adminType === 'income'
+                            ? activeAccountMeta.titlePlaceholderIncome
+                            : activeAccountMeta.titlePlaceholderExpense
+                        }
+                        value={adminTitle}
+                        onChange={(e) => {
+                          setAdminTitle(e.target.value);
+                          setTitleManuallyEdited(Boolean(e.target.value.trim()));
+                        }}
+                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                        Catatan (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={250}
+                        value={adminNotes}
+                        onChange={(e) => setAdminNotes(e.target.value)}
+                        placeholder="Nomor kwitansi, nama pihak terkait, atau jatuh tempo"
+                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex justify-end gap-2.5 sm:gap-3 shrink-0 pb-safe">
+                <button
+                  type="submit"
+                  disabled={submitting || (adminType === 'income' && !selectedAdminResident)}
+                  onClick={() => triggerActionClick('simpan', () => {})}
+                  className={`min-h-[44px] px-5 sm:px-6 rounded-xl border text-sm font-semibold transition-all cursor-pointer touch-manipulation select-none enabled:active:scale-[0.98] disabled:opacity-55 disabled:cursor-not-allowed ${
+                    clickedAction === 'simpan' || submitting
+                      ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white enabled:hover:bg-emerald-700 dark:enabled:hover:bg-emerald-700 enabled:hover:border-emerald-700 dark:enabled:hover:border-emerald-700 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-emerald-700 dark:enabled:active:bg-emerald-700 enabled:active:border-emerald-700 dark:enabled:active:border-emerald-700 enabled:active:text-white dark:enabled:active:text-white'
+                  }`}
+                >
+                  {adminType === 'transfer'
+                    ? submitting
+                      ? 'Memproses...'
+                      : 'Pindah Buku'
+                    : submitting
+                    ? 'Menyimpan...'
+                    : 'Simpan Transaksi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Real-Time Verification Queue */}
+      {canRecordIncomeOrVerify && pendingList.length > 0 && (
+        <section className="rounded-2xl sm:rounded-3xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 p-3.5 sm:p-6 space-y-2.5 sm:space-y-4">
+          <div className="flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2 sm:gap-2.5">
+              <Clock className="w-4 h-4 sm:w-5 sm:h-5 text-amber-700 dark:text-amber-400 shrink-0" />
+              <h2 className="text-[13px] sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                Antrean Verifikasi Admin ({pendingList.length})
+              </h2>
+            </div>
+            <span className="text-[10.5px] sm:text-xs font-medium text-amber-800 dark:text-amber-300 shrink-0">
+              Pembaruan Real-Time
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-4">
+            {pendingList.map((tx) => {
+              const effectiveResident: ResidentPublic = residentMap.get(tx.residentUid) || {
+                uid: tx.residentUid,
+                displayName: tx.residentName,
+                houseBlock: tx.houseBlock,
+                residentStatus: 'tetap',
+                familyStatus: tx.familyStatus || 'umum',
+                elderlyMode: false,
+                communityId: 'warga_rt',
+              };
+              const simulatedTxs = transactions.map((t) =>
+                t.id === tx.id ? { ...t, status: 'approved' as const } : t
+              );
+              const ledgerAfter = calculateResidentLedger(
+                effectiveResident,
+                simulatedTxs,
+                tx.billingMonth
+              );
+              const otherTxs = transactions.filter((t) => t.id !== tx.id);
+              const txPreview =
+                isResidentDuesCategory(tx.category)
+                  ? previewPaymentPeriodCoverage(
+                      effectiveResident,
+                      otherTxs,
+                      tx.billingMonth,
+                      tx.amount
+                    )
+                  : null;
+              const txFamily =
+                isResidentDuesCategory(tx.category)
+                  ? ledgerAfter.familyStatus
+                  : tx.familyStatus || effectiveResident.familyStatus || 'umum';
+              const txTariff =
+                isResidentDuesCategory(tx.category)
+                  ? ledgerAfter.requiredTariff
+                  : getRequiredTariff(txFamily);
+              const willBeUnderpaid =
+                isResidentDuesCategory(tx.category) && ledgerAfter.status === 'kurang_bayar';
+              const isSettlementTopUp =
+                isResidentDuesCategory(tx.category) &&
+                !willBeUnderpaid &&
+                (ledgerAfter.paidThisMonth > tx.amount || ledgerAfter.carryOverFromPrev > 0);
+              return (
+                <div
+                  key={tx.id}
+                  className="rounded-xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-4"
+                >
+                  <div className="flex items-start justify-between gap-2.5 sm:gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                        {tx.residentName} · {tx.houseBlock}
+                      </p>
+                      <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
+                        {tx.title} · {isResidentDuesCategory(tx.category) ? FAMILY_STATUS_LABELS[txFamily] : getCategoryLabel(tx.category)} · {getTransactionPaymentMethodLabel(tx)}
+                      </p>
+                      <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 inline-flex items-center gap-1 leading-snug">
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span>Waktu transaksi: {formatTimestamp(tx.createdAt)}</span>
+                      </p>
+                      <p className="font-mono-num text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 mt-1 sm:mt-1.5 tabular-nums leading-tight">
+                        {formatRupiah(tx.amount)}
+                      </p>
+                      {willBeUnderpaid ? (
+                        <p className="text-[11px] sm:text-xs font-bold text-amber-700 dark:text-amber-400 mt-0.5 sm:mt-1 leading-snug">
+                          Kurang Bayar (masih kurang {formatRupiah(ledgerAfter.shortfall)} dari tarif {formatRupiah(txTariff)})
+                        </p>
+                      ) : txPreview && txPreview.coveredCount > 1 && txPreview.endMonth ? (
+                        <p className="text-[11px] sm:text-xs font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 sm:mt-1 leading-snug">
+                          Lunas {txPreview.coveredCount} Bulan ({formatMonthLabel(tx.billingMonth)} – {formatMonthLabel(txPreview.endMonth)})
+                          {txPreview.remainderForNextMonth > 0
+                            ? ` · Sisa ${formatRupiah(txPreview.remainderForNextMonth)} ke bulan berikutnya`
+                            : ''}
+                        </p>
+                      ) : isResidentDuesCategory(tx.category) && ledgerAfter.surplus > 0 ? (
+                        <p className="text-[11px] sm:text-xs font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 sm:mt-1 leading-snug">
+                          Lunas · Lebih {formatRupiah(ledgerAfter.surplus)} menjadi saldo bulan berikutnya
+                        </p>
+                      ) : isSettlementTopUp ? (
+                        <p className="text-[11px] sm:text-xs font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 sm:mt-1 leading-snug">
+                          Pelunasan bulan {formatMonthLabel(tx.billingMonth)} (status menjadi Lunas)
+                        </p>
+                      ) : null}
+                      {tx.notes && (
+                        <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 sm:mt-1 leading-snug">
+                          Catatan: {tx.notes}
+                        </p>
+                      )}
+                    </div>
+
+                    {tx.proofImageData && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImage(tx.proofImageData || null)}
+                        className="shrink-0 group relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 cursor-pointer"
+                      >
+                        <img
+                          src={tx.proofImageData}
+                          alt={`Bukti ${tx.residentName}`}
+                          className="w-14 h-14 sm:w-16 sm:h-16 object-cover group-hover:scale-105 transition-transform"
+                        />
+                        <span className="sr-only">Perbesar bukti</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(verifyingTxId)}
+                      onClick={() => void handleVerifyTransaction(tx, 'approved')}
+                      className="flex-1 min-h-[38px] sm:min-h-[44px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {verifyingTxId === tx.id ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" />
+                          <span>Memproses...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                          <span>
+                            {!isResidentDuesCategory(tx.category)
+                              ? 'Setujui'
+                              : willBeUnderpaid
+                              ? 'Verifikasi (Kurang Bayar)'
+                              : txPreview && txPreview.coveredCount > 1
+                              ? `Setujui (${txPreview.coveredCount} Bln Lunas)`
+                              : 'Setujui (Lunas)'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(verifyingTxId)}
+                      onClick={() => {
+                        setRejectingTx(tx);
+                        setRejectReason('');
+                      }}
+                      className="flex-1 min-h-[38px] sm:min-h-[44px] px-3 rounded-xl border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-60 disabled:cursor-not-allowed font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                      <span>Tolak</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Search + Segmented Filter Bar */}
+      <div
+        ref={transactionsSectionRef}
+        className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3 scroll-mt-20"
+      >
+        <div className="flex items-center gap-1 sm:gap-1.5 p-1 sm:p-1.5 bg-slate-100 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full lg:w-fit overflow-x-auto no-scrollbar">
+          {(isPengurus
+            ? ([
+                { id: 'all', label: 'Semua Transaksi' },
+                { id: 'income', label: 'Penerimaan Kas' },
+                { id: 'expense', label: 'Pengeluaran Kas' },
+                { id: 'pending', label: `Menunggu (${visiblePendingList.length})` },
+                { id: 'kurang_bayar', label: `Kurang Bayar (${underpaidList.length})` },
+                ...(!isDuesExemptSelf ? [{ id: 'mine' as const, label: 'Iuran Saya' }] : []),
+              ] as const)
+            : ([
+                { id: 'all', label: 'Transaksi Saya' },
+                { id: 'pending', label: `Menunggu (${visiblePendingList.length})` },
+                { id: 'kurang_bayar', label: `Kurang Bayar (${underpaidList.length})` },
+              ] as const)
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilterTab(tab.id)}
+              className={`min-h-[32px] sm:min-h-[42px] px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                filterTab === tab.id
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full lg:w-72">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={isPengurus ? 'Cari warga, blok, transaksi...' : 'Cari transaksi iuran saya...'}
+            aria-label="Cari transaksi kas"
+            className="w-full min-h-[38px] sm:min-h-[44px] pl-9 sm:pl-10 pr-3 sm:pr-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+          />
+        </div>
+      </div>
+
+      {/* Transaction Ledger List */}
+      <section className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          {filteredTransactions.length === 0 ? (
+            <div className="p-6 sm:p-10 text-center space-y-2.5 sm:space-y-3">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                {searchQuery
+                  ? `Tidak ada transaksi yang cocok dengan "${searchQuery}".`
+                  : filterAccount !== 'all'
+                  ? `Belum ada transaksi pada akun ${getPaymentMethodLabel(filterAccount)}.`
+                  : 'Tidak ada transaksi pada kategori ini.'}
+              </p>
+              {(searchQuery || filterAccount !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setFilterAccount('all');
+                  }}
+                  className="min-h-[36px] sm:min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Reset Filter
+                </button>
+              )}
+            </div>
+          ) : (
+            filteredTransactions.map((tx) => {
+              const isIncome = tx.type === 'income';
+              const isCancelled = tx.status === 'cancelled';
+              const isCancelledOrRejected = isTransactionCancelledOrRejected(tx);
+              const hasPembaruan = isTransactionUpdated(tx);
+              const isOwnedByCurrentUser = canModifyTransaction(tx);
+              const isMonthlyDues = isIncome && isResidentDuesCategory(tx.category);
+              const effectiveResident: ResidentPublic = residentMap.get(tx.residentUid) || {
+                uid: tx.residentUid,
+                displayName: tx.residentName,
+                houseBlock: tx.houseBlock,
+                residentStatus: 'tetap',
+                familyStatus: tx.familyStatus || 'umum',
+                elderlyMode: false,
+                communityId: 'warga_rt',
+              };
+              const txLedger = isMonthlyDues
+                ? calculateResidentLedger(effectiveResident, transactions, tx.billingMonth)
+                : null;
+              const txPreview =
+                isMonthlyDues && !isCancelledOrRejected
+                  ? previewPaymentPeriodCoverage(
+                      effectiveResident,
+                      transactions.filter((t) => t.id !== tx.id),
+                      tx.billingMonth,
+                      tx.amount
+                    )
+                  : null;
+              const txFamily = txLedger?.familyStatus || tx.familyStatus || effectiveResident.familyStatus || 'umum';
+              const txTariff = txLedger?.requiredTariff || getRequiredTariff(txFamily);
+              const isSettledMonth = Boolean(txLedger && txLedger.status === 'lunas');
+              const txUnderpaid =
+                isMonthlyDues &&
+                !isCancelledOrRejected &&
+                !isSettledMonth &&
+                (txLedger?.status === 'kurang_bayar' || tx.status === 'kurang_bayar');
+
+              const matchedActivity = isBendahara ? findActivityForTransaction(tx) : null;
+              const showPindahBukuBtn =
+                !isCancelledOrRejected && isBendahara && isActivityCategoryTransaction(tx);
+
+              return (
+                <div
+                  key={tx.id}
+                  className={`px-3 py-2.5 sm:px-6 sm:py-4 flex items-start sm:items-center justify-between gap-2 sm:gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors ${
+                    isCancelled ? 'bg-slate-50/50 dark:bg-slate-900/60 opacity-80' : ''
+                  }`}
+                >
+                  <div className="flex items-start gap-2 sm:gap-3.5 min-w-0 flex-1">
+                    <div
+                      className={`w-7 h-7 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 mt-0.5 sm:mt-0 ${
+                        isCancelled
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                          : isIncome
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {isCancelled ? (
+                        <Ban className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
+                      ) : isIncome ? (
+                        <ArrowDownLeft className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
+                      ) : (
+                        <ArrowUpRight className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p
+                          className={`text-xs sm:text-sm font-bold leading-snug ${
+                            isCancelled
+                              ? 'line-through text-slate-500 dark:text-slate-400'
+                              : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {getTransactionDisplayTitle(tx)}
+                        </p>
+                        {hasPembaruan && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10px] font-bold leading-none shrink-0">
+                            Pembaruan
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                        {isInternalTransferCategory(tx.category)
+                          ? `${getCategoryLabel(tx.category)} · ${getTransactionPaymentMethodLabel(
+                              tx
+                            )} · Dicatat oleh ${tx.residentName} · ${formatTimestamp(
+                              tx.updatedAt || tx.createdAt
+                            )}`
+                          : `${tx.residentName} · ${tx.houseBlock} · ${getCategoryLabel(
+                              tx.category
+                            )} · ${getTransactionPaymentMethodLabel(tx)} · ${formatTimestamp(
+                              tx.updatedAt || tx.createdAt
+                            )}`}
+                      </p>
+                      {txUnderpaid && txLedger && txLedger.shortfall > 0 && (
+                        <p className="text-[10.5px] sm:text-xs font-semibold text-amber-700 dark:text-amber-400 mt-0.5 leading-snug">
+                          Tarif {FAMILY_STATUS_LABELS[txFamily]}: {formatRupiah(txTariff)} (Kurang Bayar {formatRupiah(txLedger.shortfall)})
+                        </p>
+                      )}
+                      {!isCancelledOrRejected && isSettledMonth && txPreview && txPreview.coveredCount > 1 && txPreview.endMonth ? (
+                        <p className="text-[10.5px] sm:text-xs font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5 leading-snug">
+                          Melunasi {txPreview.coveredCount} bulan ({formatMonthLabel(tx.billingMonth)} – {formatMonthLabel(txPreview.endMonth)})
+                          {txPreview.remainderForNextMonth > 0
+                            ? ` · sisa ${formatRupiah(txPreview.remainderForNextMonth)} ke bulan berikutnya`
+                            : ''}
+                        </p>
+                      ) : !isCancelledOrRejected && isSettledMonth && txLedger && txLedger.surplus > 0 ? (
+                        <p className="text-[10.5px] sm:text-xs font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5 leading-snug">
+                          Saldo lebih {formatRupiah(txLedger.surplus)} masuk ke bulan berikutnya
+                        </p>
+                      ) : null}
+                      {tx.notes && (
+                        <p className="text-[10.5px] sm:text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                          {tx.notes}
+                        </p>
+                      )}
+                      {tx.status === 'rejected' && tx.rejectionReason && (
+                        <p className="text-[10.5px] sm:text-xs text-red-600 dark:text-red-400 mt-0.5 font-medium leading-snug">
+                          Alasan ditolak: {tx.rejectionReason}
+                        </p>
+                      )}
+                      {isCancelled && tx.rejectionReason && (
+                        <p className="text-[10.5px] sm:text-xs text-red-600 dark:text-red-400 mt-0.5 font-medium leading-snug">
+                          Alasan dibatalkan: {tx.rejectionReason}
+                        </p>
+                      )}
+                      {tx.isOfflinePending && (
+                        <p className="text-[10.5px] sm:text-xs text-amber-700 dark:text-amber-400 mt-0.5 font-semibold leading-snug">
+                          Menunggu koneksi internet untuk sinkronisasi
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col-reverse sm:flex-row items-end sm:items-center justify-end gap-1.5 sm:gap-3 shrink-0 ml-auto text-right">
+                    {(showPindahBukuBtn ||
+                      tx.proofImageData ||
+                      (isOwnedByCurrentUser &&
+                        (onUpdateTransaction || onCancelTransaction || onResubmitTransaction))) && (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 self-end sm:self-center">
+                        {showPindahBukuBtn && (
+                          <button
+                            type="button"
+                            onClick={() => openTransferModalFromTransaction(tx, matchedActivity)}
+                            title="Lakukan pindah buku untuk transaksi kegiatan ini"
+                            className="min-h-[30px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-[10.5px] sm:text-xs font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-600 hover:border-amber-600 hover:text-white dark:hover:bg-amber-600 dark:hover:border-amber-600 dark:hover:text-white inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <ArrowLeftRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                            <span>PINDAH BUKU?</span>
+                          </button>
+                        )}
+                        {tx.proofImageData && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImage(tx.proofImageData || null)}
+                            className="min-h-[30px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-700 text-[10.5px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                            <span>Lihat Bukti</span>
+                          </button>
+                        )}
+                        {isOwnedByCurrentUser && !isCancelledOrRejected && onUpdateTransaction && (
+                          <button
+                            type="button"
+                            onClick={() => openEditTransactionModal(tx, 'edit')}
+                            aria-label={`Edit transaksi ${getTransactionDisplayTitle(tx)}`}
+                            title="Edit transaksi"
+                            className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:border-emerald-800 dark:hover:text-emerald-400 inline-flex items-center justify-center transition-colors cursor-pointer active:scale-[0.96] shrink-0"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {isOwnedByCurrentUser && !isCancelledOrRejected && onCancelTransaction && (
+                          <button
+                            type="button"
+                            onClick={() => openCancelTransactionModal(tx)}
+                            aria-label={`Batalkan transaksi ${getTransactionDisplayTitle(tx)}`}
+                            title="Batalkan transaksi"
+                            className="min-h-[30px] sm:min-h-[36px] px-2 sm:px-2.5 rounded-lg sm:rounded-xl border border-amber-300/90 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer active:scale-[0.96] shrink-0 whitespace-nowrap"
+                          >
+                            <Ban className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                            <span>Batalkan</span>
+                          </button>
+                        )}
+                        {isOwnedByCurrentUser && isCancelledOrRejected && onResubmitTransaction && (
+                          <button
+                            type="button"
+                            onClick={() => openEditTransactionModal(tx, 'resubmit')}
+                            aria-label={`Kirim ulang transaksi ${getTransactionDisplayTitle(tx)}`}
+                            title="Kirim ulang transaksi"
+                            className="min-h-[30px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-600 hover:border-sky-600 hover:text-white dark:hover:bg-sky-600 dark:hover:border-sky-600 dark:hover:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer active:scale-[0.96] shrink-0 whitespace-nowrap"
+                          >
+                            <RotateCcw className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                            <span>Kirim Ulang</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="w-full sm:w-auto flex flex-col items-end text-right">
+                      <p
+                        className={`w-full text-right whitespace-nowrap font-mono-num text-xs sm:text-base font-bold tabular-nums leading-tight ${
+                          isCancelled
+                            ? 'line-through text-slate-400 dark:text-slate-500'
+                            : isIncome
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {isIncome ? '+' : '-'}
+                        {formatRupiah(tx.amount)}
+                      </p>
+                      <p
+                        className={`w-full text-right text-[10.5px] sm:text-xs font-semibold mt-0.5 leading-tight ${
+                          isCancelled || tx.status === 'rejected'
+                            ? 'text-red-600 dark:text-red-400'
+                            : tx.status === 'pending'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : isSettledMonth || tx.status === 'approved'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {isCancelled
+                          ? 'Dibatalkan'
+                          : tx.status === 'rejected'
+                          ? 'Ditolak'
+                          : tx.status === 'pending'
+                          ? txUnderpaid
+                            ? 'Kurang Bayar · Menunggu'
+                            : 'Menunggu Verifikasi'
+                          : tx.category === 'pindah_buku_masuk'
+                          ? 'Penerimaan'
+                          : tx.category === 'pindah_buku_keluar'
+                          ? 'Pindah Buku Keluar'
+                          : isMonthlyDues
+                          ? isSettledMonth
+                            ? txPreview && txPreview.coveredCount > 1
+                              ? `Lunas (${txPreview.coveredCount} Bln)`
+                              : 'Lunas'
+                            : 'Kurang Bayar'
+                          : 'Disetujui'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {/* Photo Proof Lightbox Modal */}
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau foto bukti pembayaran"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overscroll-contain touch-none"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="max-w-lg w-full rounded-3xl bg-white dark:bg-slate-900 p-4 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3 px-1">
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Foto Bukti Pembayaran
+              </p>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={previewImage}
+              alt="Bukti transfer warga"
+              className="w-full max-h-[70vh] object-contain rounded-2xl bg-slate-100 dark:bg-slate-950"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejectingTx && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+        >
+          <div className="max-w-md w-full rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe space-y-4 shadow-2xl overflow-hidden touch-auto">
+            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              Tolak Bukti Pembayaran
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Berikan alasan singkat untuk {rejectingTx.residentName} agar warga dapat mengunggah ulang bukti yang benar.
+            </p>
+            <input
+              type="text"
+              maxLength={180}
+              placeholder="Foto buram / nominal tidak sesuai mutasi rekening"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className="w-full min-h-[48px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            />
+            <div className="flex justify-end gap-3">
+              <CancelButton
+                onClick={() => setRejectingTx(null)}
+                className="min-h-[44px] px-4 rounded-xl text-sm"
+              >
+                Batal
+              </CancelButton>
+              <button
+                type="button"
+                disabled={Boolean(verifyingTxId)}
+                onClick={() => {
+                  const target = rejectingTx;
+                  const reason = rejectReason.trim() || 'Bukti pembayaran perlu diperbaiki.';
+                  setRejectingTx(null);
+                  void handleVerifyTransaction(target, 'rejected', reason);
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold cursor-pointer"
+              >
+                Konfirmasi Tolak
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Edit Opening Balance (Saldo Awal) Modal — Khusus Admin & Bendahara */}
+      {canEditOpeningBalance && editingOpeningAccount && (() => {
+        const targetSummary = accountSummaries.allById[editingOpeningAccount];
+        if (!targetSummary) return null;
+        const targetDisplayLabel = targetSummary.meta.label;
+        const parsedNextOpening =
+          openingAmount.trim() === '' ? 0 : parseNominalInput(openingAmount);
+        const projectedBalance =
+          targetSummary.balance - targetSummary.openingBalance + parsedNextOpening;
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Edit Saldo Awal ${targetDisplayLabel}`}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+          >
+            <div className="max-w-md w-full rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto">
+              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    {renderAccountIcon(editingOpeningAccount, 'w-4 h-4')}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                      Edit Saldo Awal · {targetDisplayLabel}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {targetSummary.meta.balanceLabel}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingOpening}
+                  onClick={() => setEditingOpeningAccount(null)}
+                  aria-label="Tutup edit saldo awal"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={(e) => void handleOpeningBalanceSubmit(e)} className="p-5 pb-safe space-y-4">
+                {openingError && (
+                  <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs sm:text-sm text-red-700 dark:text-red-300">
+                    {openingError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    Nominal Saldo Awal (Rp)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={openingAmount}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '');
+                      setOpeningAmount(digits ? formatNominalInput(digits) : '');
+                    }}
+                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Isi 0 atau kosongkan untuk menghapus saldo awal akun ini.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    Catatan (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={250}
+                    value={openingNotes}
+                    onChange={(e) => setOpeningNotes(e.target.value)}
+                    placeholder={`Contoh: Saldo awal ${targetDisplayLabel} hasil serah terima kas`}
+                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                  />
+                </div>
+
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                    <span>Saldo Awal Sebelumnya</span>
+                    <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                      {formatRupiah(targetSummary.openingBalance)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                    <span>Proyeksi {targetSummary.meta.balanceLabel}</span>
+                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {formatRupiah(projectedBalance)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2.5 pt-1">
+                  <CancelButton
+                    disabled={savingOpening}
+                    onClick={() => setEditingOpeningAccount(null)}
+                    className="min-h-[44px] px-4 rounded-xl text-sm"
+                  >
+                    Batal
+                  </CancelButton>
+                  <button
+                    type="submit"
+                    disabled={savingOpening}
+                    className="min-h-[44px] px-5 rounded-xl border border-emerald-700 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    {savingOpening ? 'Menyimpan...' : 'Simpan Saldo Awal'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Edit Transaction Modal */}
+      {editingTx && (() => {
+        const isSpecialTransferOrOpening =
+          isInternalTransferCategory(editingTx.category) || editingTx.category === 'saldo_awal';
+        const canSwitchFlowType = canRecordIncomeOrVerify && !isSpecialTransferOrOpening;
+        const editCategoryGroupsRaw =
+          editTxType === 'income'
+            ? adminIncomeCategoryGroups
+            : isExpenseTransferOnlyKas
+            ? effectiveAdminExpenseCategoryGroups
+            : adminExpenseCategoryGroups;
+        const editCategoryGroups = editCategoryGroupsRaw.map((group) => ({
+          label: group.groupLabel,
+          options: group.items.map((item) => ({
+            value: item.id,
+            label: item.label,
+          })),
+        }));
+        const allEditCategoryIds = editCategoryGroups.flatMap((g) =>
+          g.options.map((o) => o.value)
+        );
+        const editCategoryGroupsWithCurrent =
+          !isSpecialTransferOrOpening &&
+          editTxCategory &&
+          !allEditCategoryIds.includes(editTxCategory)
+            ? [
+                {
+                  label: 'KATEGORI SAAT INI',
+                  options: [
+                    {
+                      value: editTxCategory,
+                      label: getCategoryLabel(editTxCategory),
+                    },
+                  ],
+                },
+                ...editCategoryGroups,
+              ]
+            : editCategoryGroups;
+
+        const editAccountGroups =
+          isScopedCoordinator && assignedCoordinatorAccount
+            ? [
+                {
+                  label: 'AKUN KEGIATAN KOORDINATOR',
+                  options: [
+                    {
+                      value: assignedCoordinatorAccount,
+                      label: getPaymentMethodLabel(assignedCoordinatorAccount),
+                    },
+                  ],
+                },
+              ]
+            : [
+                {
+                  label: 'AKUN KEUANGAN',
+                  options: [
+                    ...accountSummaries.accounts.map((acc) => ({
+                      value: acc.meta.id,
+                      label: acc.meta.label,
+                    })),
+                  ],
+                },
+                ...(accountSummaries.coordinatorAccounts.length > 0
+                  ? [
+                      {
+                        label: 'AKUN KEGIATAN',
+                        options: accountSummaries.coordinatorAccounts.map((coord) => ({
+                          value: coord.meta.id,
+                          label: coord.meta.label,
+                        })),
+                      },
+                    ]
+                  : []),
+              ];
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={editTxMode === 'resubmit' ? 'Kirim Ulang Transaksi' : 'Edit Transaksi'}
+            onClick={() => !savingEditTx && setEditingTx(null)}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-lg w-full max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto"
+            >
+              <div className="sm:hidden pt-3 pb-1 flex justify-center shrink-0">
+                <span className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+              </div>
+              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                      {editTxMode === 'resubmit' ? 'Kirim Ulang Transaksi' : 'Edit Transaksi'}
+                    </h3>
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10px] font-bold leading-none shrink-0">
+                      Pembaruan
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {editingTx.residentName} · {editingTx.houseBlock} ·{' '}
+                    {formatTimestamp(editingTx.createdAt)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingEditTx}
+                  onClick={() => setEditingTx(null)}
+                  aria-label="Tutup form transaksi"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleEditTransactionSubmit(e)}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-5 pb-safe space-y-4"
+              >
+                <div className="rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/80 p-3 text-xs text-sky-800 dark:text-sky-200 leading-relaxed">
+                  {editTxMode === 'resubmit'
+                    ? 'Transaksi sebelumnya tetap tercatat di riwayat. Transaksi kirim ulang ini akan ditambahkan dengan label Pembaruan di Kas & Iuran, Beranda, dan Laporan.'
+                    : 'Perubahan ini akan disimpan dengan label Pembaruan di Kas & Iuran, Beranda, dan Laporan.'}
+                </div>
+
+                {editTxError && (
+                  <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs sm:text-sm text-red-700 dark:text-red-300">
+                    {editTxError}
+                  </div>
+                )}
+
+                {canSwitchFlowType && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Jenis Transaksi
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['income', 'expense'] as const).map((flow) => (
+                        <button
+                          key={flow}
+                          type="button"
+                          onClick={() => {
+                            setEditTxType(flow);
+                            const nextGroups =
+                              flow === 'income'
+                                ? adminIncomeCategoryGroups
+                                : adminExpenseCategoryGroups;
+                            const firstCat = nextGroups[0]?.items[0]?.id;
+                            if (firstCat) setEditTxCategory(firstCat);
+                          }}
+                          className={`min-h-[42px] px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                            editTxType === flow
+                              ? flow === 'income'
+                                ? 'bg-emerald-700 border-emerald-700 text-white'
+                                : 'bg-red-600 border-red-600 text-white'
+                              : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {flow === 'income' ? 'Penerimaan' : 'Pengeluaran'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!isSpecialTransferOrOpening && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Kategori Transaksi
+                    </label>
+                    <DownwardSelect
+                      value={editTxCategory}
+                      onChange={(val) => setEditTxCategory(val as TransactionCategory)}
+                      ariaLabel="Kategori Transaksi"
+                      groups={editCategoryGroupsWithCurrent}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Nama / Keterangan Transaksi
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={120}
+                    value={editTxTitle}
+                    onChange={(e) => setEditTxTitle(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Nominal (Rp)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      value={editTxAmount}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, '');
+                        setEditTxAmount(digits ? formatNominalInput(digits) : '');
+                      }}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Periode Bulan
+                    </label>
+                    <input
+                      type="month"
+                      required
+                      value={editTxBillingMonth}
+                      onChange={(e) => setEditTxBillingMonth(e.target.value)}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Akun / Metode Pembayaran
+                    </label>
+                    <DownwardSelect
+                      value={editTxPaymentMethod}
+                      onChange={(val) => setEditTxPaymentMethod(val as PaymentMethod)}
+                      ariaLabel="Akun atau Metode Pembayaran"
+                      groups={editAccountGroups}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                    />
+                  </div>
+
+                  {canRecordIncomeOrVerify && !isSpecialTransferOrOpening && editTxMode === 'edit' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Status Transaksi
+                      </label>
+                      <DownwardSelect
+                        value={editTxStatus}
+                        onChange={(val) => setEditTxStatus(val as TransactionStatus)}
+                        ariaLabel="Status Transaksi"
+                        options={[
+                          { value: 'approved', label: 'Disetujui / Lunas' },
+                          { value: 'pending', label: 'Menunggu Verifikasi' },
+                          { value: 'kurang_bayar', label: 'Kurang Bayar' },
+                        ]}
+                        className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {!isSpecialTransferOrOpening && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Bukti Pembayaran (Opsional)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="min-h-[38px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer">
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>{editTxProofImageData ? 'Ganti Foto Bukti' : 'Unggah Foto Bukti'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => void handleEditTxProofChange(e)}
+                          className="sr-only"
+                        />
+                      </label>
+                      {editTxProofImageData && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImage(editTxProofImageData)}
+                            className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Pratinjau</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditTxProofImageData('')}
+                            className="min-h-[38px] px-2.5 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                          >
+                            Hapus Foto
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Catatan (Opsional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={300}
+                    value={editTxNotes}
+                    onChange={(e) => setEditTxNotes(e.target.value)}
+                    placeholder="Tambahkan catatan transaksi..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm resize-none"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2.5 pt-2">
+                  <CancelButton
+                    disabled={savingEditTx}
+                    onClick={() => setEditingTx(null)}
+                    className="min-h-[44px] px-4 rounded-xl text-sm"
+                  >
+                    Batal
+                  </CancelButton>
+                  <button
+                    type="submit"
+                    disabled={savingEditTx}
+                    className="min-h-[44px] px-5 rounded-xl border border-emerald-700 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    {savingEditTx
+                      ? 'Menyimpan...'
+                      : editTxMode === 'resubmit'
+                      ? 'Kirim Ulang Transaksi'
+                      : 'Simpan Pembaruan'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Cancel Transaction Confirmation Modal (History preserved, allows Resubmit) */}
+      {cancellingTx && (() => {
+        const pairedTransfer = findPairedTransferTx(cancellingTx);
+        const canAlsoCancelPaired = Boolean(pairedTransfer && canModifyTransaction(pairedTransfer));
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi Batalkan Transaksi"
+            onClick={() => !cancellingTxBusy && setCancellingTx(null)}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-md w-full rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe space-y-4 shadow-2xl overflow-hidden touch-auto"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Ban className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
+                    Batalkan Transaksi?
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    Transaksi tidak dihapus dan tetap ditampilkan di riwayat dengan status{' '}
+                    <strong>Dibatalkan</strong> serta label <strong>Pembaruan</strong>. Anda dapat
+                    mengirim ulang transaksi ini setelah dibatalkan.
+                  </p>
+                </div>
+              </div>
+
+              {cancelTxError && (
+                <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
+                  {cancelTxError}
+                </div>
+              )}
+
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                  {getTransactionDisplayTitle(cancellingTx)}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {cancellingTx.residentName} · {cancellingTx.houseBlock} ·{' '}
+                  {getPaymentMethodLabel(cancellingTx.paymentMethod)}
+                </p>
+                <p className="text-sm font-mono-num font-bold text-slate-900 dark:text-slate-100 pt-0.5">
+                  {cancellingTx.type === 'income' ? '+' : '-'}
+                  {formatRupiah(cancellingTx.amount)}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Alasan Pembatalan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={cancelTxReason}
+                  onChange={(e) => setCancelTxReason(e.target.value)}
+                  placeholder="Contoh: Salah nominal / akan dikirim ulang"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              {canAlsoCancelPaired && pairedTransfer && (
+                <label className="flex items-start gap-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cancelPairedTransfer}
+                    onChange={(e) => setCancelPairedTransfer(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-400 text-emerald-700 accent-emerald-700 shrink-0"
+                  />
+                  <span className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                    Batalkan juga pasangan pindah buku terkait:{' '}
+                    <strong>{getTransactionDisplayTitle(pairedTransfer)}</strong> (Akun{' '}
+                    {getPaymentMethodLabel(pairedTransfer.paymentMethod)}) agar saldo tetap seimbang.
+                  </span>
+                </label>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-1">
+                <CancelButton
+                  disabled={cancellingTxBusy}
+                  onClick={() => setCancellingTx(null)}
+                  className="min-h-[44px] px-4 rounded-xl text-sm"
+                >
+                  Tutup
+                </CancelButton>
+                <button
+                  type="button"
+                  disabled={cancellingTxBusy}
+                  onClick={() => void handleConfirmCancelTransaction()}
+                  className="min-h-[44px] px-5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  {cancellingTxBusy ? 'Membatalkan...' : 'Batalkan Transaksi'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+};

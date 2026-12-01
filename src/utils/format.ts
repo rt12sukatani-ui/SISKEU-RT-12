@@ -1,0 +1,1883 @@
+import type {
+  ActivityRecord,
+  CoordinatorAccountId,
+  FamilyStatus,
+  FinancialAccountId,
+  FinancialAccountKind,
+  FinancialAccountRecord,
+  KasTransaction,
+  ResidentPublic,
+  TransactionCategory,
+  TransactionCategoryRecord,
+  TransferAccountId,
+} from '../types';
+
+export const TARIFF_BY_FAMILY_STATUS: Record<FamilyStatus, number> = {
+  umum: 120000,
+  khusus: 60000,
+  non_partisipan: 0,
+};
+
+export const FAMILY_STATUS_LABELS: Record<FamilyStatus, string> = {
+  umum: 'Umum (Suami Istri)',
+  khusus: 'Khusus (Ortu Tunggal)',
+  non_partisipan: 'Non-Partisipan (Bebas Iuran)',
+};
+
+export function getRequiredTariff(familyStatus?: FamilyStatus): number {
+  if (familyStatus === 'non_partisipan') return 0;
+  return familyStatus === 'khusus' ? 60000 : 120000;
+}
+
+export function isResidentDuesCategory(category: string): boolean {
+  return category === 'iuran_bulanan' || category === 'iuran_rt';
+}
+
+export function isTransactionForResident(
+  tx: Pick<KasTransaction, 'residentUid'>,
+  resident: Pick<ResidentPublic, 'uid' | 'registryId'>
+): boolean {
+  if (!tx.residentUid) return false;
+  if (tx.residentUid === resident.uid) return true;
+  if (resident.registryId && tx.residentUid === resident.registryId) return true;
+  return false;
+}
+
+export function isTransactionCancelledOrRejected(tx: Pick<KasTransaction, 'status'>): boolean {
+  return tx.status === 'rejected' || tx.status === 'cancelled';
+}
+
+export function isTransactionUpdated(tx: Pick<KasTransaction, 'revisionTag' | 'status'>): boolean {
+  return Boolean(tx.revisionTag) || tx.status === 'cancelled';
+}
+
+export function isTransactionOwnedByUser(
+  tx: KasTransaction,
+  user: Pick<ResidentPublic, 'uid' | 'registryId'> | null | undefined
+): boolean {
+  if (!user || tx.isOfflinePending) return false;
+  if (tx.category === 'saldo_awal') return false;
+  const userKeys = new Set<string>();
+  if (user.uid) userKeys.add(user.uid);
+  if (user.registryId) userKeys.add(user.registryId);
+  if (userKeys.size === 0) return false;
+
+  if (tx.createdByUid) {
+    return userKeys.has(tx.createdByUid);
+  }
+  // Legacy fallback for historical rows created before createdByUid tracking:
+  // If recorded directly by Bendahara/Admin on behalf of a resident (verifiedBy !== residentUid and no resident proof),
+  // treat verifiedBy as the creator; otherwise treat residentUid as the creator.
+  if (
+    tx.verifiedBy &&
+    tx.verifiedBy !== tx.residentUid &&
+    !tx.proofImageData &&
+    isResidentDuesCategory(tx.category)
+  ) {
+    return userKeys.has(tx.verifiedBy);
+  }
+  return Boolean(tx.residentUid) && userKeys.has(tx.residentUid);
+}
+
+export function isTransactionUnderpaid(
+  tx: KasTransaction,
+  residentFamilyStatus?: FamilyStatus
+): boolean {
+  if (tx.status === 'kurang_bayar') return true;
+  if (
+    tx.type !== 'income' ||
+    !isResidentDuesCategory(tx.category) ||
+    isTransactionCancelledOrRejected(tx)
+  ) {
+    return false;
+  }
+  const effectiveStatus = tx.familyStatus || residentFamilyStatus || 'umum';
+  return Number(tx.amount || 0) < getRequiredTariff(effectiveStatus);
+}
+
+export function getResidentMonthDuesSummary(
+  resident: ResidentPublic,
+  transactions: KasTransaction[],
+  yearMonth: string
+): {
+  familyStatus: FamilyStatus;
+  tariff: number;
+  verifiedPaid: number;
+  paidThisMonth: number;
+  carryOverFromPrev: number;
+  pendingPaid: number;
+  shortfall: number;
+  surplus: number;
+  status: 'lunas' | 'kurang_bayar' | 'menunggu' | 'belum_bayar';
+} {
+  const ledger = calculateResidentLedger(resident, transactions, yearMonth);
+  return {
+    familyStatus: ledger.familyStatus,
+    tariff: ledger.requiredTariff,
+    verifiedPaid: ledger.totalEffective,
+    paidThisMonth: ledger.paidThisMonth,
+    carryOverFromPrev: ledger.carryOverFromPrev,
+    pendingPaid: ledger.pendingPaid,
+    shortfall: ledger.shortfall,
+    surplus: ledger.surplus,
+    status: ledger.status,
+  };
+}
+
+export function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(amount || 0);
+}
+
+export function formatNominalInput(value: string | number): string {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+  const normalized = digits.replace(/^0+(?=\d)/, '');
+  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+export function parseNominalInput(value: string | number): number {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  if (!digits) return 0;
+  return Number(digits) || 0;
+}
+
+export function getCurrentYearMonth(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function formatMonthLabel(yearMonth: string): string {
+  if (!yearMonth || !/^\d{4}-\d{2}$/.test(yearMonth)) return yearMonth;
+  const [y, m] = yearMonth.split('-').map(Number);
+  const date = new Date(y, m - 1, 1);
+  return new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(date);
+}
+
+export function formatTimestamp(ts: unknown): string {
+  if (!ts) return 'Baru saja';
+  let date: Date;
+  if (typeof ts === 'object' && ts !== null && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+    date = (ts as { toDate: () => Date }).toDate();
+  } else if (typeof ts === 'string' || typeof ts === 'number') {
+    date = new Date(ts);
+  } else if (ts instanceof Date) {
+    date = ts;
+  } else {
+    return 'Baru saja';
+  }
+  if (Number.isNaN(date.getTime())) return 'Baru saja';
+  return new Intl.DateTimeFormat('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+export interface TransactionCategoryOption {
+  id: TransactionCategory;
+  label: string;
+}
+
+export interface TransactionCategoryGroup {
+  groupLabel: string;
+  items: TransactionCategoryOption[];
+}
+
+export const TRANSACTION_CATEGORY_GROUPS: Record<'income' | 'expense', TransactionCategoryGroup[]> = {
+  income: [
+    {
+      groupLabel: 'PENERIMAAN',
+      items: [
+        { id: 'iuran_rt', label: 'IURAN RT' },
+        { id: 'bunga_bank_terima', label: 'BUNGA BANK, TERIMA' },
+        { id: 'pinjaman_ke_pihak_lain', label: 'PINJAMAN KE PIHAK LAIN' },
+        { id: 'pengembalian_pinjaman_terima', label: 'PENGEMBALIAN PINJAMAN, TERIMA' },
+        {
+          id: 'pendapatan_lainnya',
+          label:
+            'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, patungan/urunan, titipan (17an, pkk, arisan), dll)',
+        },
+      ],
+    },
+  ],
+  expense: [
+    {
+      groupLabel: 'RUTIN',
+      items: [
+        {
+          id: 'biaya_operasional',
+          label: 'B. OPERASIONAL (transport, expedisi, perbaikan, konsumsi dll)',
+        },
+        {
+          id: 'biaya_bank_pajak_denda',
+          label: 'BIAYA BANK/PAJAK/BUNGA BANK/DENDA, BAYAR',
+        },
+        { id: 'gaji_thr', label: 'GAJI/THR' },
+        { id: 'sampah', label: 'SAMPAH' },
+        { id: 'konsumsi', label: 'KONSUMSI (air minum, gula, kopi)' },
+        { id: 'listrik_pdam_internet', label: 'LISTRIK/PDAM/INTERNET' },
+        { id: 'alat_tulis_fotocopy', label: 'ALAT TULIS/FOTO COPY' },
+        { id: 'iuran_rw', label: 'IURAN RW 20' },
+        { id: 'fogging', label: 'FOGGING' },
+        { id: 'inventaris', label: 'INVENTARIS' },
+        { id: 'pengeluaran_hutang', label: 'HUTANG' },
+        { id: 'bayar_hutang', label: 'BAYAR HUTANG' },
+      ],
+    },
+    {
+      groupLabel: 'KEGIATAN/INSIDENTIL',
+      items: [
+        { id: 'kegiatan_biaya_pelaksanaan', label: 'biaya pelaksanaan' },
+        { id: 'kegiatan_biaya_bahan', label: 'biaya bahan' },
+        { id: 'kegiatan_biaya_alat', label: 'biaya alat' },
+        { id: 'kegiatan_transport', label: 'transport' },
+        { id: 'kegiatan_upah_honor', label: 'upah/honor' },
+        { id: 'kegiatan_administrasi', label: 'administrasi' },
+        { id: 'kegiatan_atk_laporan', label: 'atk/laporan' },
+      ],
+    },
+  ],
+};
+
+export const CATEGORY_LABELS: Record<string, string> = {
+  // PENERIMAAN
+  iuran_rt: 'IURAN RT',
+  bunga_bank_terima: 'BUNGA BANK, TERIMA',
+  pinjaman_ke_pihak_lain: 'PINJAMAN KE PIHAK LAIN',
+  pengembalian_pinjaman_terima: 'PENGEMBALIAN PINJAMAN, TERIMA',
+  pendapatan_lainnya:
+    'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, patungan/urunan, titipan (17an, pkk, arisan), dll)',
+  // PENGELUARAN RUTIN
+  biaya_operasional: 'B. OPERASIONAL (transport, expedisi, perbaikan, konsumsi dll)',
+  biaya_bank_pajak_denda: 'BIAYA BANK/PAJAK/BUNGA BANK/DENDA, BAYAR',
+  gaji_thr: 'GAJI/THR',
+  sampah: 'SAMPAH',
+  konsumsi: 'KONSUMSI (air minum, gula, kopi)',
+  listrik_pdam_internet: 'LISTRIK/PDAM/INTERNET',
+  alat_tulis_fotocopy: 'ALAT TULIS/FOTO COPY',
+  iuran_rw: 'IURAN RW 20',
+  fogging: 'FOGGING',
+  inventaris: 'INVENTARIS',
+  pengeluaran_hutang: 'HUTANG',
+  bayar_hutang: 'BAYAR HUTANG',
+  // PENGELUARAN KEGIATAN/INSIDENTIL
+  kegiatan_biaya_pelaksanaan: 'biaya pelaksanaan',
+  kegiatan_biaya_bahan: 'biaya bahan',
+  kegiatan_biaya_alat: 'biaya alat',
+  kegiatan_transport: 'transport',
+  kegiatan_upah_honor: 'upah/honor',
+  kegiatan_administrasi: 'administrasi',
+  kegiatan_atk_laporan: 'atk/laporan',
+  // Internal / Akun Keuangan
+  pindah_buku_masuk: 'Penerimaan Pindah Buku',
+  pindah_buku_keluar: 'Pindah Buku (Keluar)',
+  saldo_awal: 'Saldo Awal',
+  // Legacy / riwayat transaksi lama
+  iuran_17an_rt: 'Iuran 17an RT',
+  iuran_17an_rw: 'Iuran 17an RW',
+  iuran_pkk: 'Iuran PKK',
+  arisan: 'Arisan',
+  lain_lain: 'Lain-lain',
+  bantuan_pemerintah: 'Bantuan Pemerintah',
+  sumbangan_donasi: 'Sumbangan/Donasi',
+  hasil_usaha_kemitraan: 'Hasil Usaha/Kemitraan',
+  pdl_bunga_bank: 'Penerimaan Lainnya (Pdl): Bunga Bank',
+  kebersihan_lingkungan: 'Kebersihan dan Lingkungan',
+  keamanan_ketertiban: 'Keamanan dan Ketertiban',
+  pdam: 'PDAM',
+  listrik: 'Listrik',
+  internet: 'Internet',
+  pengeluaran_iuran_17an_rw: 'Iuran 17an RW',
+  perbaikan_joglo: 'Perbaikan Joglo',
+  pemeliharaan_taman: 'Pemeliharaan Taman',
+  pemeliharaan_taman_toga: 'Pemeliharaan Taman Toga',
+  perbaikan_balai_rt: 'Perbaikan Balai RT',
+  panitia_dasolin: 'Dasolin',
+  panitia_17an_rt: '17an RT',
+  panitia_17an_rw: '17an RW',
+  panitia_pkk: 'PKK',
+  panitia_arisan: 'Arisan',
+  pelunasan_piutang: 'Pelunasan / Cicilan Piutang',
+  penerimaan_hutang: 'Penerimaan Pinjaman / Hutang',
+  pembayaran_kartu_kredit: 'Pembayaran / Refund Kartu Kredit',
+  setoran_kas_akun: 'Setoran / Penyesuaian Saldo Akun',
+  pemberian_pinjaman: 'Pemberian Pinjaman / Piutang',
+  pembayaran_hutang: 'Cicilan / Pelunasan Hutang',
+  belanja_kartu_kredit: 'Pemakaian / Belanja Kartu Kredit',
+  tarik_transfer_akun: 'Penarikan / Penyesuaian Saldo Akun',
+  iuran_bulanan: 'Iuran Bulanan',
+  donasi: 'Donasi Warga',
+  kebersihan: 'Kebersihan & Sampah',
+  keamanan: 'Keamanan & Ronda',
+  sosial: 'Dana Sosial',
+  perbaikan: 'Perbaikan Fasilitas',
+  lainnya: 'Lain-lain',
+};
+
+export const RESIDENT_DEFAULT_CATEGORY_IDS = new Set<string>([
+  'iuran_rt',
+  'pengembalian_pinjaman_terima',
+  'pendapatan_lainnya',
+]);
+
+export const LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS = new Set<string>([
+  // Kategori lama yang sudah digantikan struktur baru
+  'iuran_17an_rt',
+  'iuran_17an_rw',
+  'iuran_pkk',
+  'arisan',
+  'lain_lain',
+  'bantuan_pemerintah',
+  'sumbangan_donasi',
+  'hasil_usaha_kemitraan',
+  'pdl_bunga_bank',
+  'kebersihan_lingkungan',
+  'keamanan_ketertiban',
+  'pdam',
+  'listrik',
+  'internet',
+  'pengeluaran_iuran_17an_rw',
+  'perbaikan_joglo',
+  'pemeliharaan_taman',
+  'pemeliharaan_taman_toga',
+  'perbaikan_balai_rt',
+  'panitia_dasolin',
+  'panitia_17an_rt',
+  'panitia_17an_rw',
+  'panitia_pkk',
+  'panitia_arisan',
+  // Internal & legacy lama
+  'pelunasan_piutang',
+  'penerimaan_hutang',
+  'pembayaran_kartu_kredit',
+  'setoran_kas_akun',
+  'pemberian_pinjaman',
+  'pembayaran_hutang',
+  'belanja_kartu_kredit',
+  'tarik_transfer_akun',
+  'pindah_buku_masuk',
+  'pindah_buku_keluar',
+  'saldo_awal',
+  'iuran_bulanan',
+  'donasi',
+  'kebersihan',
+  'keamanan',
+  'sosial',
+  'perbaikan',
+  'lainnya',
+]);
+
+const CANONICAL_CATEGORY_IDS = new Set<string>(
+  [...TRANSACTION_CATEGORY_GROUPS.income, ...TRANSACTION_CATEGORY_GROUPS.expense].flatMap((g) =>
+    g.items.map((item) => String(item.id))
+  )
+);
+
+const syncedCategoryLabelMap = new Map<string, string>();
+
+export function syncCategoryLabelRegistry(records: TransactionCategoryRecord[]): void {
+  syncedCategoryLabelMap.clear();
+  for (const rec of records) {
+    const id = (rec.id || '').trim();
+    const label = (rec.label || '').trim();
+    if (id && label) {
+      syncedCategoryLabelMap.set(id, label);
+    }
+  }
+}
+
+export function getDefaultTransactionCategoryRecords(
+  updatedAtIso = new Date().toISOString()
+): TransactionCategoryRecord[] {
+  const out: TransactionCategoryRecord[] = [];
+  let sortOrder = 1;
+
+  for (const type of ['income', 'expense'] as const) {
+    for (const group of TRANSACTION_CATEGORY_GROUPS[type]) {
+      for (const item of group.items) {
+        out.push({
+          id: String(item.id),
+          type,
+          groupLabel: group.groupLabel,
+          label: item.label,
+          showInResidentForm: type === 'income' && RESIDENT_DEFAULT_CATEGORY_IDS.has(String(item.id)),
+          active: true,
+          sortOrder: sortOrder++,
+          updatedAt: updatedAtIso,
+        });
+      }
+    }
+  }
+
+  return out;
+}
+
+export function buildCategoryGroupsFromRecords(
+  records: TransactionCategoryRecord[],
+  type: 'income' | 'expense',
+  options?: { residentOnly?: boolean }
+): TransactionCategoryGroup[] {
+  const residentOnly = Boolean(options?.residentOnly);
+  const recordById = new Map<string, TransactionCategoryRecord>();
+  for (const rec of records || []) {
+    const id = (rec.id || '').trim();
+    if (id) recordById.set(id, rec);
+  }
+
+  const groupMap = new Map<string, TransactionCategoryOption[]>();
+
+  // 1. Always render canonical CSV groups & ordering first
+  for (const grp of TRANSACTION_CATEGORY_GROUPS[type]) {
+    const items: TransactionCategoryOption[] = [];
+    for (const item of grp.items) {
+      const idStr = String(item.id);
+      const synced = recordById.get(idStr);
+      if (synced && synced.active === false) continue;
+      if (residentOnly && !RESIDENT_DEFAULT_CATEGORY_IDS.has(idStr)) continue;
+      items.push({
+        id: item.id,
+        label: item.label,
+      });
+    }
+    if (items.length > 0) {
+      groupMap.set(grp.groupLabel, items);
+    }
+  }
+
+  // 2. Append any genuinely new custom categories added by admin in Google Sheets
+  if (records && records.length > 0) {
+    const customRecords = records
+      .filter((rec) => {
+        const id = (rec.id || '').trim();
+        if (!id) return false;
+        if (CANONICAL_CATEGORY_IDS.has(id) || LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(id)) {
+          return false;
+        }
+        return (
+          rec.type === type &&
+          rec.active !== false &&
+          (!residentOnly || rec.showInResidentForm === true)
+        );
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, 'id'));
+
+    for (const rec of customRecords) {
+      const key = (rec.groupLabel || 'LAINNYA').trim() || 'LAINNYA';
+      const list = groupMap.get(key) || [];
+      list.push({ id: rec.id as TransactionCategory, label: rec.label || rec.id });
+      groupMap.set(key, list);
+    }
+  }
+
+  return Array.from(groupMap.entries()).map(([groupLabel, items]) => ({
+    groupLabel,
+    items,
+  }));
+}
+
+export function getCategoryLabel(category: string): string {
+  if (CANONICAL_CATEGORY_IDS.has(category) && CATEGORY_LABELS[category]) {
+    return CATEGORY_LABELS[category];
+  }
+  const synced = syncedCategoryLabelMap.get(category);
+  if (category === 'pindah_buku_masuk') {
+    if (
+      !synced ||
+      synced.toLowerCase() === 'pindah buku (masuk antar akun)' ||
+      synced.toLowerCase() === 'pindah buku (masuk)'
+    ) {
+      return CATEGORY_LABELS.pindah_buku_masuk;
+    }
+  }
+  if (synced) return synced;
+  return CATEGORY_LABELS[category] || category;
+}
+
+export function getTransactionDisplayTitle(tx: KasTransaction): string {
+  const rawTitle = (tx.title || '').trim();
+  if (tx.category === 'pindah_buku_masuk' && tx.type === 'income') {
+    if (/^penerimaan\b/i.test(rawTitle)) {
+      return rawTitle;
+    }
+    const accLabel = getPaymentMethodLabel(tx.paymentMethod);
+    return rawTitle ? `Penerimaan ${accLabel} · ${rawTitle}` : `Penerimaan ${accLabel} (Pindah Buku)`;
+  }
+  return rawTitle;
+}
+
+export function downloadMonthlyReportCSV(
+  yearMonth: string,
+  transactions: KasTransaction[],
+  rtName: string
+): void {
+  const headers = [
+    'ID Transaksi',
+    'Tanggal',
+    'Bulan Tagihan',
+    'Jenis',
+    'Kategori',
+    'Keterangan',
+    'Nama Warga',
+    'Blok Rumah',
+    'Akun / Metode',
+    'Nominal (IDR)',
+    'Status',
+  ];
+
+  const rows = transactions.map((tx) => [
+    tx.id,
+    formatTimestamp(tx.createdAt),
+    tx.billingMonth,
+    tx.type === 'income' ? 'Penerimaan' : 'Pengeluaran',
+    getCategoryLabel(tx.category),
+    `"${getTransactionDisplayTitle(tx).replace(/"/g, '""')}"`,
+    `"${(tx.residentName || '').replace(/"/g, '""')}"`,
+    `"${(tx.houseBlock || '').replace(/"/g, '""')}"`,
+    `"${getPaymentMethodLabel(tx.paymentMethod)}"`,
+    String(tx.amount),
+    (() => {
+      const baseStatus =
+        tx.status === 'approved'
+          ? 'Disetujui'
+          : tx.status === 'kurang_bayar'
+          ? 'Kurang Bayar'
+          : tx.status === 'cancelled'
+          ? 'Dibatalkan'
+          : tx.status === 'rejected'
+          ? 'Ditolak'
+          : 'Menunggu';
+      return isTransactionUpdated(tx) ? `${baseStatus} (Pembaruan)` : baseStatus;
+    })(),
+  ]);
+
+  const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `Laporan-Kas-${rtName.replace(/\s+/g, '-')}-${yearMonth}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export const PUSH_ENABLED_STORAGE_KEY = 'kaswarga_push_enabled';
+
+export function isBrowserPushEnabled(): boolean {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+  return window.localStorage.getItem(PUSH_ENABLED_STORAGE_KEY) !== 'false';
+}
+
+export function setBrowserPushEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(PUSH_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
+}
+
+export async function requestBrowserPushPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  if (Notification.permission === 'granted') {
+    setBrowserPushEnabled(true);
+    return 'granted';
+  }
+  const result = await Notification.requestPermission();
+  if (result === 'granted') {
+    setBrowserPushEnabled(true);
+  }
+  return result;
+}
+
+export function sendBrowserPush(title: string, body: string): void {
+  if (!isBrowserPushEnabled()) return;
+  try {
+    new Notification(title, {
+      body,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+    });
+  } catch {
+    // Fallback silently if browser blocks Notification constructor inside iframe
+  }
+}
+
+export interface MonthlyDuesLedger {
+  billingMonth: string;
+  familyStatus: FamilyStatus;
+  requiredTariff: number;
+  carryOverFromPrev: number; // Saldo lebih dari bulan sebelumnya
+  paidThisMonth: number;     // Pembayaran terverifikasi di bulan ini
+  pendingPaid: number;       // Pembayaran menunggu verifikasi di bulan ini
+  totalEffective: number;    // carryOverFromPrev + paidThisMonth
+  shortfall: number;         // Kekurangan (0 jika lunas/lebih)
+  surplus: number;           // Kelebihan bayar untuk bulan berikutnya
+  status: 'lunas' | 'kurang_bayar' | 'menunggu' | 'belum_bayar';
+}
+
+export function advanceYearMonth(yearMonth: string): string {
+  const [yStr, mStr] = yearMonth.split('-');
+  let y = Number(yStr);
+  let m = Number(mStr) + 1;
+  if (m > 12) {
+    m = 1;
+    y += 1;
+  }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+export function parseFamilyStatusLog(
+  log?: string[]
+): Array<{ effectiveMonth: string; status: FamilyStatus }> {
+  if (!Array.isArray(log)) return [];
+  const parsed: Array<{ effectiveMonth: string; status: FamilyStatus }> = [];
+  for (const item of log) {
+    if (typeof item !== 'string') continue;
+    const match = /^(\d{4}-\d{2}):(umum|khusus|non_partisipan)$/.exec(item.trim());
+    if (match) {
+      parsed.push({
+        effectiveMonth: match[1],
+        status: match[2] as FamilyStatus,
+      });
+    }
+  }
+  return parsed.sort((a, b) => a.effectiveMonth.localeCompare(b.effectiveMonth));
+}
+
+export function getResidentFamilyStatusForMonth(
+  resident: ResidentPublic,
+  yearMonth: string,
+  residentTransactions?: KasTransaction[]
+): FamilyStatus {
+  const entries = parseFamilyStatusLog(resident.familyStatusLog);
+  if (entries.length > 0 && /^\d{4}-\d{2}$/.test(yearMonth)) {
+    let matched: FamilyStatus | null = null;
+    for (const entry of entries) {
+      if (entry.effectiveMonth <= yearMonth) {
+        matched = entry.status;
+      }
+    }
+    if (matched) return matched;
+  }
+
+  // Fallback untuk riwayat lama: kunci berdasarkan snapshot transaksi pada bulan tersebut
+  if (residentTransactions && residentTransactions.length > 0) {
+    const monthTxWithStatus = residentTransactions.find(
+      (t) =>
+        isTransactionForResident(t, resident) &&
+        t.type === 'income' &&
+        isResidentDuesCategory(t.category) &&
+        t.billingMonth === yearMonth &&
+        !isTransactionCancelledOrRejected(t) &&
+        (t.familyStatus === 'umum' ||
+          t.familyStatus === 'khusus' ||
+          t.familyStatus === 'non_partisipan')
+    );
+    if (monthTxWithStatus?.familyStatus) {
+      return monthTxWithStatus.familyStatus;
+    }
+  }
+
+  return resident.familyStatus || 'umum';
+}
+
+export function getEffectiveFamilyStatusChangeMonth(
+  allTransactions: KasTransaction[],
+  residentUid: string,
+  currentYm: string = getCurrentYearMonth()
+): string {
+  const hasCurrentMonthPayment = allTransactions.some(
+    (t) =>
+      t.residentUid === residentUid &&
+      t.type === 'income' &&
+      isResidentDuesCategory(t.category) &&
+      t.billingMonth === currentYm &&
+      !isTransactionCancelledOrRejected(t)
+  );
+  return hasCurrentMonthPayment ? advanceYearMonth(currentYm) : currentYm;
+}
+
+export function buildUpdatedFamilyStatusLog(
+  resident: ResidentPublic,
+  nextStatus: FamilyStatus,
+  effectiveMonth: string
+): string[] {
+  const currentEntries = parseFamilyStatusLog(resident.familyStatusLog);
+  const previousStatus: FamilyStatus = resident.familyStatus || 'umum';
+
+  const map = new Map<string, FamilyStatus>();
+  if (currentEntries.length === 0) {
+    map.set('1970-01', previousStatus);
+  } else {
+    for (const e of currentEntries) {
+      map.set(e.effectiveMonth, e.status);
+    }
+  }
+  map.set(effectiveMonth, nextStatus);
+
+  const sorted = Array.from(map.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([ym, st]) => `${ym}:${st}`);
+
+  if (sorted.length <= 20) return sorted;
+  return [sorted[0], ...sorted.slice(-(20 - 1))];
+}
+
+export function calculateResidentLedger(
+  resident: ResidentPublic,
+  allTransactions: KasTransaction[],
+  targetMonth: string // format 'YYYY-MM'
+): MonthlyDuesLedger {
+  const isValidYm = /^\d{4}-\d{2}$/.test(targetMonth);
+
+  // Filter semua transaksi iuran milik warga ini (kecuali yang ditolak)
+  const userTxs = allTransactions.filter(
+    (t) =>
+      isTransactionForResident(t, resident) &&
+      t.type === 'income' &&
+      isResidentDuesCategory(t.category) &&
+      !isTransactionCancelledOrRejected(t) &&
+      /^\d{4}-\d{2}$/.test(t.billingMonth || '')
+  );
+
+  const targetFamilyStatus = getResidentFamilyStatusForMonth(resident, targetMonth, userTxs);
+  const targetTariff = getRequiredTariff(targetFamilyStatus);
+
+  const defaultLedger: MonthlyDuesLedger = {
+    billingMonth: targetMonth,
+    familyStatus: targetFamilyStatus,
+    requiredTariff: targetTariff,
+    carryOverFromPrev: 0,
+    paidThisMonth: 0,
+    pendingPaid: 0,
+    totalEffective: 0,
+    shortfall: targetTariff,
+    surplus: 0,
+    status: 'belum_bayar',
+  };
+
+  if (!isValidYm) return defaultLedger;
+
+  let earliestMonth = targetMonth;
+  for (const t of userTxs) {
+    if (t.billingMonth < earliestMonth) {
+      earliestMonth = t.billingMonth;
+    }
+  }
+
+  let runningSurplus = 0;
+  let cursor = earliestMonth;
+  let steps = 0;
+  const MAX_MONTHS = 240;
+
+  while (cursor <= targetMonth && steps < MAX_MONTHS) {
+    const monthFamilyStatus = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
+    const tariff = getRequiredTariff(monthFamilyStatus);
+
+    const approvedPaid = userTxs
+      .filter(
+        (t) =>
+          t.billingMonth === cursor &&
+          (t.status === 'approved' || t.status === 'kurang_bayar')
+      )
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const pendingPaid = userTxs
+      .filter((t) => t.billingMonth === cursor && t.status === 'pending')
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const carryOver = runningSurplus;
+    const totalEffective = carryOver + approvedPaid;
+    const shortfall = Math.max(0, tariff - totalEffective);
+    const surplus = Math.max(0, totalEffective - tariff);
+
+    if (cursor === targetMonth) {
+      let status: MonthlyDuesLedger['status'] = 'belum_bayar';
+      if (totalEffective >= tariff) {
+        status = 'lunas';
+      } else if (pendingPaid > 0) {
+        status = totalEffective + pendingPaid >= tariff ? 'menunggu' : 'kurang_bayar';
+      } else if (approvedPaid > 0 || carryOver > 0) {
+        status = 'kurang_bayar';
+      }
+
+      return {
+        billingMonth: cursor,
+        familyStatus: monthFamilyStatus,
+        requiredTariff: tariff,
+        carryOverFromPrev: carryOver,
+        paidThisMonth: approvedPaid,
+        pendingPaid,
+        totalEffective,
+        shortfall,
+        surplus,
+        status,
+      };
+    }
+
+    // Kelebihan bayar otomatis menjadi saldo bulan berikutnya
+    runningSurplus = surplus;
+    cursor = advanceYearMonth(cursor);
+    steps++;
+  }
+
+  return defaultLedger;
+}
+
+export function addMonthsToYearMonth(yearMonth: string, offset: number): string {
+  if (!/^\d{4}-\d{2}$/.test(yearMonth)) return yearMonth;
+  let result = yearMonth;
+  const count = Math.max(0, Math.floor(offset));
+  for (let i = 0; i < count; i++) {
+    result = advanceYearMonth(result);
+  }
+  return result;
+}
+
+export interface ResidentPaidCoverage {
+  referenceMonth: string;
+  isReferenceMonthPaid: boolean;
+  remainingMonthsFromRef: number;
+  streakStartMonth: string | null;
+  streakEndMonth: string | null;
+  streakMonthsCount: number;
+  totalPaidMonths: number;
+  paidMonthsInRefYear: number;
+  nextUnpaidMonth: string;
+  partialCarryOverForNext: number;
+}
+
+export function getResidentPaidMonthsCoverage(
+  resident: ResidentPublic,
+  allTransactions: KasTransaction[],
+  referenceMonth: string = getCurrentYearMonth()
+): ResidentPaidCoverage {
+  const isValidRef = /^\d{4}-\d{2}$/.test(referenceMonth);
+  const safeRef = isValidRef ? referenceMonth : getCurrentYearMonth();
+
+  const userTxs = allTransactions.filter(
+    (t) =>
+      isTransactionForResident(t, resident) &&
+      t.type === 'income' &&
+      isResidentDuesCategory(t.category) &&
+      !isTransactionCancelledOrRejected(t) &&
+      /^\d{4}-\d{2}$/.test(t.billingMonth || '')
+  );
+
+  if (userTxs.length === 0) {
+    return {
+      referenceMonth: safeRef,
+      isReferenceMonthPaid: false,
+      remainingMonthsFromRef: 0,
+      streakStartMonth: null,
+      streakEndMonth: null,
+      streakMonthsCount: 0,
+      totalPaidMonths: 0,
+      paidMonthsInRefYear: 0,
+      nextUnpaidMonth: safeRef,
+      partialCarryOverForNext: 0,
+    };
+  }
+
+  let earliestMonth = safeRef;
+  let latestTxMonth = safeRef;
+  for (const t of userTxs) {
+    if (t.billingMonth < earliestMonth) earliestMonth = t.billingMonth;
+    if (t.billingMonth > latestTxMonth) latestTxMonth = t.billingMonth;
+  }
+
+  const paidMonths: string[] = [];
+  let runningSurplus = 0;
+  let cursor = earliestMonth;
+  let steps = 0;
+  const MAX_MONTHS = 240;
+  let firstUnpaidFromRef: string | null = null;
+  let partialAtFirstUnpaid = 0;
+
+  while (steps < MAX_MONTHS) {
+    const monthFamilyStatus = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
+    const tariff = getRequiredTariff(monthFamilyStatus);
+
+    const approvedPaid = userTxs
+      .filter(
+        (t) =>
+          t.billingMonth === cursor &&
+          (t.status === 'approved' || t.status === 'kurang_bayar')
+      )
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const totalEffective = runningSurplus + approvedPaid;
+
+    if (totalEffective >= tariff) {
+      paidMonths.push(cursor);
+      runningSurplus = totalEffective - tariff;
+    } else {
+      if (cursor >= safeRef && firstUnpaidFromRef === null) {
+        firstUnpaidFromRef = cursor;
+        partialAtFirstUnpaid = totalEffective;
+      }
+      runningSurplus = 0;
+      if (cursor >= safeRef && cursor >= latestTxMonth) {
+        break;
+      }
+    }
+
+    cursor = advanceYearMonth(cursor);
+    steps++;
+  }
+
+  if (firstUnpaidFromRef === null) {
+    firstUnpaidFromRef = cursor;
+    partialAtFirstUnpaid = runningSurplus;
+  }
+
+  const refIdx = paidMonths.indexOf(safeRef);
+  const isReferenceMonthPaid = refIdx !== -1;
+
+  let streakStartMonth: string | null = null;
+  let streakEndMonth: string | null = null;
+  let streakMonthsCount = 0;
+  let remainingMonthsFromRef = 0;
+
+  if (isReferenceMonthPaid) {
+    let startIdx = refIdx;
+    while (
+      startIdx > 0 &&
+      advanceYearMonth(paidMonths[startIdx - 1]) === paidMonths[startIdx]
+    ) {
+      startIdx--;
+    }
+    let endIdx = refIdx;
+    while (
+      endIdx < paidMonths.length - 1 &&
+      advanceYearMonth(paidMonths[endIdx]) === paidMonths[endIdx + 1]
+    ) {
+      endIdx++;
+    }
+    streakStartMonth = paidMonths[startIdx];
+    streakEndMonth = paidMonths[endIdx];
+    streakMonthsCount = endIdx - startIdx + 1;
+    remainingMonthsFromRef = endIdx - refIdx + 1;
+  }
+
+  const refYearPrefix = `${safeRef.slice(0, 4)}-`;
+  const paidMonthsInRefYear = paidMonths.filter((m) => m.startsWith(refYearPrefix)).length;
+
+  return {
+    referenceMonth: safeRef,
+    isReferenceMonthPaid,
+    remainingMonthsFromRef,
+    streakStartMonth,
+    streakEndMonth,
+    streakMonthsCount,
+    totalPaidMonths: paidMonths.length,
+    paidMonthsInRefYear,
+    nextUnpaidMonth: firstUnpaidFromRef,
+    partialCarryOverForNext: partialAtFirstUnpaid,
+  };
+}
+
+export function calculatePeriodDuesTarget(
+  resident: ResidentPublic,
+  allTransactions: KasTransaction[],
+  startMonth: string,
+  periodMonths: number
+): {
+  totalAmount: number;
+  endMonth: string;
+  hasAlreadyPaidMonths: boolean;
+  fullRateTotal: number;
+} {
+  const safePeriod = Math.max(1, Math.min(12, Math.round(periodMonths || 1)));
+  const safeStart = /^\d{4}-\d{2}$/.test(startMonth) ? startMonth : getCurrentYearMonth();
+  const endMonth = addMonthsToYearMonth(safeStart, safePeriod - 1);
+
+  const userTxs = allTransactions.filter(
+    (t) =>
+      isTransactionForResident(t, resident) &&
+      t.type === 'income' &&
+      isResidentDuesCategory(t.category) &&
+      !isTransactionCancelledOrRejected(t) &&
+      /^\d{4}-\d{2}$/.test(t.billingMonth || '')
+  );
+
+  const startLedger = calculateResidentLedger(resident, allTransactions, safeStart);
+  let carry = startLedger.carryOverFromPrev;
+  let totalShortfall = 0;
+  let fullRateTotal = 0;
+  let alreadyPaidMonthsCount = 0;
+  let cursor = safeStart;
+
+  for (let i = 0; i < safePeriod; i++) {
+    const fam = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
+    const tariff = getRequiredTariff(fam);
+    fullRateTotal += tariff;
+
+    const approvedInMonth = userTxs
+      .filter(
+        (t) =>
+          t.billingMonth === cursor &&
+          (t.status === 'approved' || t.status === 'kurang_bayar')
+      )
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const available = carry + approvedInMonth;
+    if (available >= tariff) {
+      alreadyPaidMonthsCount++;
+      carry = available - tariff;
+    } else {
+      totalShortfall += tariff - available;
+      carry = 0;
+    }
+
+    cursor = advanceYearMonth(cursor);
+  }
+
+  return {
+    totalAmount: totalShortfall > 0 ? totalShortfall : fullRateTotal,
+    endMonth,
+    hasAlreadyPaidMonths: alreadyPaidMonthsCount > 0,
+    fullRateTotal,
+  };
+}
+
+export function previewPaymentPeriodCoverage(
+  resident: ResidentPublic,
+  otherTransactions: KasTransaction[],
+  startMonth: string,
+  paymentAmount: number
+): {
+  coveredCount: number;
+  startMonth: string;
+  endMonth: string | null;
+  remainderForNextMonth: number;
+  shortfallInStartMonth: number;
+} {
+  const safeStart = /^\d{4}-\d{2}$/.test(startMonth) ? startMonth : getCurrentYearMonth();
+  const amt = Math.max(0, Number(paymentAmount) || 0);
+
+  const userTxs = otherTransactions.filter(
+    (t) =>
+      isTransactionForResident(t, resident) &&
+      t.type === 'income' &&
+      isResidentDuesCategory(t.category) &&
+      !isTransactionCancelledOrRejected(t) &&
+      /^\d{4}-\d{2}$/.test(t.billingMonth || '')
+  );
+
+  const startLedger = calculateResidentLedger(resident, otherTransactions, safeStart);
+  let carry = startLedger.carryOverFromPrev + amt;
+  let cursor = safeStart;
+  let coveredCount = 0;
+  let endMonth: string | null = null;
+  let remainderForNextMonth = 0;
+  let shortfallInStartMonth = 0;
+
+  for (let i = 0; i < 60; i++) {
+    const fam = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
+    const tariff = getRequiredTariff(fam);
+    const approvedInMonth = userTxs
+      .filter(
+        (t) =>
+          t.billingMonth === cursor &&
+          (t.status === 'approved' || t.status === 'kurang_bayar')
+      )
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const available = carry + approvedInMonth;
+    if (available >= tariff) {
+      coveredCount++;
+      endMonth = cursor;
+      carry = available - tariff;
+    } else {
+      if (i === 0) {
+        shortfallInStartMonth = tariff - available;
+      } else {
+        remainderForNextMonth = available;
+      }
+      break;
+    }
+    cursor = advanceYearMonth(cursor);
+  }
+
+  return {
+    coveredCount,
+    startMonth: safeStart,
+    endMonth,
+    remainderForNextMonth,
+    shortfallInStartMonth,
+  };
+}
+
+export interface FinancialAccountMeta {
+  id: FinancialAccountId;
+  label: string;
+  shortLabel: string;
+  kind: 'asset' | 'receivable' | 'liability' | 'credit';
+  kindBadge: string;
+  description: string;
+  incomeLabel: string;
+  expenseLabel: string;
+  balanceLabel: string;
+  incomeHint: string;
+  expenseHint: string;
+  titlePlaceholderIncome: string;
+  titlePlaceholderExpense: string;
+  isSystemDefault?: boolean;
+}
+
+export interface CoordinatorAccountMeta {
+  id: CoordinatorAccountId;
+  label: string;
+  shortLabel: string;
+  kind: 'coordinator';
+  kindBadge: string;
+  description: string;
+  incomeLabel: string;
+  expenseLabel: string;
+  balanceLabel: string;
+  incomeHint: string;
+  expenseHint: string;
+  titlePlaceholderIncome: string;
+  titlePlaceholderExpense: string;
+  activityId?: string;
+  activityName?: string;
+}
+
+export const DEFAULT_FINANCIAL_ACCOUNT_RECORDS: FinancialAccountRecord[] = [
+  {
+    id: 'keu_rt',
+    label: 'Keu. RT',
+    kind: 'asset',
+    isSystemDefault: true,
+  },
+  {
+    id: 'pinjaman',
+    label: 'Pinjaman',
+    kind: 'receivable',
+    isSystemDefault: true,
+  },
+];
+
+export function slugifyIdentifier(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export function buildActivityRecordFromName(
+  rawName: string,
+  existingActivities: ActivityRecord[] = [],
+  nowIso: string = new Date().toISOString()
+): ActivityRecord {
+  const cleanName = rawName.trim().replace(/\s+/g, ' ').slice(0, 48);
+  const baseSlug = slugifyIdentifier(cleanName) || `kegiatan_${Date.now()}`;
+  const usedIds = new Set(existingActivities.map((a) => a.id));
+  const usedAccounts = new Set(existingActivities.map((a) => a.accountId));
+  const usedPositions = new Set(existingActivities.map((a) => a.positionId));
+  let slug = baseSlug;
+  let counter = 2;
+  while (
+    usedIds.has(`keg_${slug}`) ||
+    usedAccounts.has(`keu_${slug}`) ||
+    usedPositions.has(`koord_${slug}`)
+  ) {
+    slug = `${baseSlug}_${counter}`;
+    counter += 1;
+  }
+  return {
+    id: `keg_${slug}`,
+    name: cleanName,
+    accountId: `keu_${slug}`,
+    accountLabel: `Keu. ${cleanName}`,
+    categoryId: `keg_${slug}`,
+    categoryLabel: cleanName,
+    positionId: `koord_${slug}`,
+    positionLabel: `Koord. ${cleanName}`,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export function buildFinancialAccountMetaFromRecord(
+  record: FinancialAccountRecord
+): FinancialAccountMeta {
+  const label = record.label.trim() || record.id;
+  if (record.id === 'keu_rt') {
+    return {
+      id: 'keu_rt',
+      label,
+      shortLabel: label,
+      kind: 'asset',
+      kindBadge: 'Kas RT',
+      description: 'Kas utama operasional & iuran RT (tunai & transfer)',
+      incomeLabel: 'Penerimaan',
+      expenseLabel: 'Pengeluaran',
+      balanceLabel: `Saldo ${label}`,
+      incomeHint: `Penerimaan menambah saldo ${label} secara langsung.`,
+      expenseHint: `Pengeluaran mengurangi saldo ${label}.`,
+      titlePlaceholderIncome: 'Penerimaan iuran RT / setoran kas',
+      titlePlaceholderExpense: 'Honor petugas kebersihan / operasional RT',
+      isSystemDefault: true,
+    };
+  }
+  if (record.id === 'pinjaman' || record.kind === 'receivable') {
+    return {
+      id: record.id,
+      label,
+      shortLabel: label,
+      kind: 'receivable',
+      kindBadge: 'Pinjaman',
+      description: 'Pinjaman diberikan & pelunasan cicilan masuk',
+      incomeLabel: 'Pelunasan Masuk',
+      expenseLabel: 'Pinjaman Keluar',
+      balanceLabel: `Saldo ${label}`,
+      incomeHint: `Penerimaan mencatat cicilan atau pelunasan ${label} masuk (mengurangi sisa ${label}).`,
+      expenseHint: `Pengeluaran mencatat pemberian ${label} baru (menambah sisa ${label}).`,
+      titlePlaceholderIncome: `Pelunasan cicilan ${label}`,
+      titlePlaceholderExpense: `Pemberian dana ${label}`,
+      isSystemDefault: record.isSystemDefault || record.id === 'pinjaman',
+    };
+  }
+  if (record.kind === 'liability') {
+    return {
+      id: record.id,
+      label,
+      shortLabel: label,
+      kind: 'liability',
+      kindBadge: 'Kewajiban',
+      description: `Dana kewajiban & pembayaran cicilan ${label}`,
+      incomeLabel: 'Masuk',
+      expenseLabel: 'Bayar',
+      balanceLabel: `Sisa ${label}`,
+      incomeHint: `Penerimaan menambah saldo kewajiban ${label}.`,
+      expenseHint: `Pengeluaran mengurangi saldo kewajiban ${label}.`,
+      titlePlaceholderIncome: `Penerimaan dana ${label}`,
+      titlePlaceholderExpense: `Pembayaran ${label}`,
+      isSystemDefault: record.isSystemDefault,
+    };
+  }
+  if (record.kind === 'credit') {
+    return {
+      id: record.id,
+      label,
+      shortLabel: label,
+      kind: 'credit',
+      kindBadge: 'Kredit',
+      description: `Pemakaian & pembayaran tagihan ${label}`,
+      incomeLabel: 'Bayar / Refund',
+      expenseLabel: 'Pemakaian',
+      balanceLabel: `Sisa ${label}`,
+      incomeHint: `Penerimaan mengurangi tagihan ${label}.`,
+      expenseHint: `Pengeluaran menambah tagihan ${label}.`,
+      titlePlaceholderIncome: `Pembayaran tagihan ${label}`,
+      titlePlaceholderExpense: `Pemakaian ${label}`,
+      isSystemDefault: record.isSystemDefault,
+    };
+  }
+  return {
+    id: record.id,
+    label,
+    shortLabel: label,
+    kind: 'asset',
+    kindBadge: 'Kas / Aset',
+    description: `Akun keuangan ${label}`,
+    incomeLabel: 'Penerimaan',
+    expenseLabel: 'Pengeluaran',
+    balanceLabel: `Saldo ${label}`,
+    incomeHint: `Penerimaan menambah saldo ${label}.`,
+    expenseHint: `Pengeluaran mengurangi saldo ${label}.`,
+    titlePlaceholderIncome: `Penerimaan ${label}`,
+    titlePlaceholderExpense: `Pengeluaran ${label}`,
+    isSystemDefault: record.isSystemDefault,
+  };
+}
+
+export function buildCoordinatorAccountMetaFromActivity(
+  activity: ActivityRecord
+): CoordinatorAccountMeta {
+  const accLabel = activity.accountLabel.trim() || `Keu. ${activity.name}`;
+  return {
+    id: activity.accountId,
+    label: accLabel,
+    shortLabel: accLabel,
+    kind: 'coordinator',
+    kindBadge: 'Kegiatan',
+    description: `Akun keuangan kegiatan ${activity.name} (${activity.positionLabel})`,
+    incomeLabel: 'Penerimaan',
+    expenseLabel: 'Pengeluaran',
+    balanceLabel: `Saldo ${accLabel}`,
+    incomeHint: `Penerimaan atau pindah buku masuk menambah saldo ${accLabel}.`,
+    expenseHint: `Pengeluaran dari ${accLabel} otomatis mengurangi saldo ${accLabel}.`,
+    titlePlaceholderIncome: `Penerimaan kegiatan ${activity.name}`,
+    titlePlaceholderExpense: `Pengeluaran kegiatan ${activity.name}`,
+    activityId: activity.id,
+    activityName: activity.name,
+  };
+}
+
+export function normalizeFinancialAccountRecords(
+  records?: FinancialAccountRecord[] | null,
+  activities?: ActivityRecord[] | null
+): FinancialAccountRecord[] {
+  const byId = new Map<string, FinancialAccountRecord>();
+  for (const def of DEFAULT_FINANCIAL_ACCOUNT_RECORDS) {
+    byId.set(def.id, { ...def });
+  }
+  if (Array.isArray(records)) {
+    for (const rec of records) {
+      if (!rec || !rec.id) continue;
+      const cleanId = slugifyIdentifier(rec.id);
+      if (!cleanId) continue;
+      // Ignore legacy hardcoded account IDs that were replaced by Keu. RT & Pinjaman
+      if (
+        cleanId === 'tunai' ||
+        cleanId === 'bank' ||
+        cleanId === 'piutang' ||
+        cleanId === 'hutang' ||
+        cleanId === 'kartu_kredit'
+      ) {
+        continue;
+      }
+      if (cleanId === 'keu_rt' || cleanId === 'pinjaman') {
+        const def = byId.get(cleanId)!;
+        byId.set(cleanId, {
+          ...def,
+          label: rec.label?.trim() || def.label,
+          isSystemDefault: true,
+        });
+        continue;
+      }
+      byId.set(cleanId, {
+        id: cleanId,
+        label: rec.label?.trim() || cleanId,
+        kind: (rec.kind || 'asset') as FinancialAccountKind,
+        isSystemDefault: false,
+        ...(rec.activityId ? { activityId: rec.activityId } : {}),
+        ...(rec.createdAt ? { createdAt: rec.createdAt } : {}),
+        ...(rec.updatedAt ? { updatedAt: rec.updatedAt } : {}),
+      });
+    }
+  }
+  // Ensure every activity has its corresponding Keu. <Kegiatan> account record
+  if (Array.isArray(activities)) {
+    for (const act of activities) {
+      if (!act?.accountId) continue;
+      byId.set(act.accountId, {
+        id: act.accountId,
+        label: act.accountLabel || `Keu. ${act.name}`,
+        kind: 'coordinator',
+        isSystemDefault: false,
+        activityId: act.id,
+        createdAt: act.createdAt,
+        updatedAt: act.updatedAt,
+      });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+// Dynamic module-level registries synced from App state / Google Sheets
+let dynamicCoreAccounts: FinancialAccountMeta[] = DEFAULT_FINANCIAL_ACCOUNT_RECORDS.map(
+  buildFinancialAccountMetaFromRecord
+);
+let dynamicCoreAccountMap = new Map<FinancialAccountId, FinancialAccountMeta>(
+  dynamicCoreAccounts.map((acc) => [acc.id, acc])
+);
+let dynamicCoordinatorAccounts: CoordinatorAccountMeta[] = [];
+let dynamicCoordinatorAccountMap = new Map<CoordinatorAccountId, CoordinatorAccountMeta>();
+let dynamicActivitiesList: ActivityRecord[] = [];
+
+export function syncDynamicAccountsRegistry(
+  accounts?: FinancialAccountRecord[] | null,
+  activities?: ActivityRecord[] | null
+): void {
+  const safeActivities = Array.isArray(activities)
+    ? activities.filter((a) => Boolean(a && a.id && a.accountId))
+    : [];
+  dynamicActivitiesList = safeActivities;
+  const activityIdSet = new Set(safeActivities.map((a) => a.id));
+  const activityAccountIdSet = new Set(safeActivities.map((a) => a.accountId));
+
+  const normalized = normalizeFinancialAccountRecords(accounts, safeActivities);
+  const coreRecords = normalized.filter(
+    (rec) =>
+      rec.kind !== 'coordinator' &&
+      !rec.activityId &&
+      !activityAccountIdSet.has(rec.id)
+  );
+  dynamicCoreAccounts = coreRecords.map(buildFinancialAccountMetaFromRecord);
+  dynamicCoreAccountMap = new Map(dynamicCoreAccounts.map((acc) => [acc.id, acc]));
+
+  const coordMetas: CoordinatorAccountMeta[] = safeActivities.map(
+    buildCoordinatorAccountMetaFromActivity
+  );
+  // Also include any standalone coordinator account record if somehow present without activity
+  for (const rec of normalized) {
+    if (
+      (rec.kind === 'coordinator' || (rec.activityId && !activityIdSet.has(rec.activityId))) &&
+      !activityAccountIdSet.has(rec.id)
+    ) {
+      coordMetas.push({
+        id: rec.id,
+        label: rec.label,
+        shortLabel: rec.label,
+        kind: 'coordinator',
+        kindBadge: 'Kegiatan',
+        description: `Akun keuangan kegiatan ${rec.label}`,
+        incomeLabel: 'Penerimaan',
+        expenseLabel: 'Pengeluaran',
+        balanceLabel: `Saldo ${rec.label}`,
+        incomeHint: `Penerimaan atau pindah buku masuk menambah saldo ${rec.label}.`,
+        expenseHint: `Pengeluaran mengurangi saldo ${rec.label}.`,
+        titlePlaceholderIncome: `Penerimaan ${rec.label}`,
+        titlePlaceholderExpense: `Pengeluaran ${rec.label}`,
+        activityId: rec.activityId,
+      });
+    }
+  }
+  dynamicCoordinatorAccounts = coordMetas;
+  dynamicCoordinatorAccountMap = new Map(coordMetas.map((acc) => [acc.id, acc]));
+}
+
+export function getCoreFinancialAccounts(): FinancialAccountMeta[] {
+  return dynamicCoreAccounts;
+}
+
+export function getCoordinatorFinancialAccounts(): CoordinatorAccountMeta[] {
+  return dynamicCoordinatorAccounts;
+}
+
+export function getAllTransferAccounts(): Array<FinancialAccountMeta | CoordinatorAccountMeta> {
+  return [...dynamicCoreAccounts, ...dynamicCoordinatorAccounts];
+}
+
+// Legacy alias getters for compatibility
+export const FINANCIAL_ACCOUNTS: FinancialAccountMeta[] = DEFAULT_FINANCIAL_ACCOUNT_RECORDS.map(
+  buildFinancialAccountMetaFromRecord
+);
+export const COORDINATOR_ACCOUNTS: CoordinatorAccountMeta[] = [];
+
+export function normalizeCoordinatorAccountId(
+  method?: string | null
+): CoordinatorAccountId | null {
+  const raw = String(method || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (!raw) return null;
+  if (dynamicCoordinatorAccountMap.has(raw)) {
+    return raw;
+  }
+  const compact = raw.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (dynamicCoordinatorAccountMap.has(compact)) {
+    return compact;
+  }
+  // Match by activity name, account label, or legacy panitia_<slug>
+  for (const act of dynamicActivitiesList) {
+    const slug = slugifyIdentifier(act.name);
+    const labelNorm = act.accountLabel.trim().toLowerCase();
+    const posNorm = act.positionLabel.trim().toLowerCase();
+    if (
+      raw === act.accountId ||
+      raw === labelNorm ||
+      raw === act.name.trim().toLowerCase() ||
+      raw === posNorm ||
+      compact === act.accountId ||
+      compact === act.positionId ||
+      compact === `panitia_${slug}` ||
+      compact === `keu_${slug}` ||
+      compact === `koord_${slug}` ||
+      compact === slug
+    ) {
+      return act.accountId;
+    }
+  }
+  return null;
+}
+
+export function isCoordinatorAccountId(method?: string | null): method is CoordinatorAccountId {
+  return normalizeCoordinatorAccountId(method) !== null;
+}
+
+export function getCoordinatorAccountMeta(method?: string | null): CoordinatorAccountMeta | null {
+  const id = normalizeCoordinatorAccountId(method);
+  return id ? dynamicCoordinatorAccountMap.get(id) || null : null;
+}
+
+export function normalizeFinancialAccount(method?: string | null): FinancialAccountId {
+  const raw = String(method || '').trim().toLowerCase();
+  if (!raw) return 'keu_rt';
+  if (dynamicCoreAccountMap.has(raw)) return raw;
+  const compact = slugifyIdentifier(raw);
+  if (dynamicCoreAccountMap.has(compact)) return compact;
+  // Match by custom label
+  for (const acc of dynamicCoreAccounts) {
+    if (acc.label.trim().toLowerCase() === raw) return acc.id;
+  }
+  if (raw === 'piutang' || raw === 'pinjaman' || raw === 'pinjaman/piutang') {
+    return 'pinjaman';
+  }
+  if (
+    raw === 'keu_rt' ||
+    raw === 'keu. rt' ||
+    raw === 'keu rt' ||
+    raw === 'keuangan rt' ||
+    raw === 'tunai' ||
+    raw === 'cash' ||
+    raw === 'bank' ||
+    raw === 'transfer'
+  ) {
+    return 'keu_rt';
+  }
+  return 'keu_rt';
+}
+
+export function normalizeTransferAccount(method?: string | null): TransferAccountId {
+  const coordId = normalizeCoordinatorAccountId(method);
+  if (coordId) return coordId;
+  return normalizeFinancialAccount(method);
+}
+
+export function getFinancialAccountMeta(method?: string | null): FinancialAccountMeta {
+  const id = normalizeFinancialAccount(method);
+  return dynamicCoreAccountMap.get(id) || dynamicCoreAccounts[0] || FINANCIAL_ACCOUNTS[0];
+}
+
+export function getTransferAccountMeta(
+  method?: string | null
+): FinancialAccountMeta | CoordinatorAccountMeta {
+  const coordMeta = getCoordinatorAccountMeta(method);
+  if (coordMeta) return coordMeta;
+  return getFinancialAccountMeta(method);
+}
+
+export function getPaymentMethodLabel(method?: string | null): string {
+  const coordMeta = getCoordinatorAccountMeta(method);
+  if (coordMeta) return coordMeta.label;
+  return getFinancialAccountMeta(method).label;
+}
+
+export function getTransactionPaymentMethodLabel(
+  tx: Pick<KasTransaction, 'paymentMethod' | 'notes'>
+): 'Transfer' | 'Tunai' {
+  const rawMethod = String(tx.paymentMethod || '').trim().toLowerCase();
+  if (rawMethod === 'transfer' || rawMethod === 'bank') {
+    return 'Transfer';
+  }
+  if (rawMethod === 'tunai' || rawMethod === 'cash') {
+    return 'Tunai';
+  }
+  const rawNotes = String(tx.notes || '').toLowerCase();
+  if (
+    rawNotes.includes('metode: transfer') ||
+    rawNotes.includes('via rekening bank')
+  ) {
+    return 'Transfer';
+  }
+  return 'Tunai';
+}
+
+export function getDefaultCategoryForAccount(
+  account: TransferAccountId,
+  type: 'income' | 'expense'
+): TransactionCategory {
+  const coordId = normalizeCoordinatorAccountId(account);
+  if (coordId) {
+    if (type === 'income') {
+      const matchedAct = dynamicActivitiesList.find((a) => a.accountId === coordId);
+      return (matchedAct?.categoryId as TransactionCategory) || 'pendapatan_lainnya';
+    }
+    return 'kegiatan_biaya_pelaksanaan';
+  }
+  const meta = getFinancialAccountMeta(account);
+  if (meta.kind === 'receivable') {
+    return type === 'income' ? 'pengembalian_pinjaman_terima' : 'biaya_operasional';
+  }
+  if (meta.kind === 'liability') {
+    return type === 'income' ? 'pendapatan_lainnya' : 'bayar_hutang';
+  }
+  if (meta.kind === 'credit') {
+    return type === 'income' ? 'pendapatan_lainnya' : 'biaya_operasional';
+  }
+  return type === 'income' ? 'iuran_rt' : 'biaya_operasional';
+}
+
+export interface FinancialAccountSummary {
+  meta: FinancialAccountMeta;
+  income: number;
+  expense: number;
+  balance: number;
+  openingBalance: number;
+  txCount: number;
+}
+
+export interface CoordinatorAccountSummary {
+  meta: CoordinatorAccountMeta;
+  income: number;
+  expense: number;
+  balance: number;
+  openingBalance: number;
+  txCount: number;
+}
+
+export function getOpeningBalanceRecordId(accountId: TransferAccountId): string {
+  return `saldo_awal_${accountId}`;
+}
+
+export function isOpeningBalanceCategory(category?: string | null): boolean {
+  return category === 'saldo_awal';
+}
+
+export function isOpeningBalanceTransaction(
+  tx: Pick<KasTransaction, 'id' | 'category'>
+): boolean {
+  return tx.category === 'saldo_awal' || tx.id.startsWith('saldo_awal_');
+}
+
+export function computeFinancialAccountSummaries(
+  transactions: KasTransaction[],
+  accountsOverride?: FinancialAccountRecord[],
+  activitiesOverride?: ActivityRecord[]
+): {
+  accounts: FinancialAccountSummary[];
+  byId: Record<FinancialAccountId, FinancialAccountSummary>;
+  coordinatorAccounts: CoordinatorAccountSummary[];
+  coordinatorById: Record<CoordinatorAccountId, CoordinatorAccountSummary>;
+  coordinatorBalances: Record<CoordinatorAccountId, number>;
+  allById: Record<string, FinancialAccountSummary | CoordinatorAccountSummary>;
+  totalCoordinatorBalance: number;
+  hasCoordinatorActivity: boolean;
+  liquidCashTotal: number;
+  totalReceivable: number;
+  totalLiability: number;
+  hasNonCashActivity: boolean;
+} {
+  if (accountsOverride || activitiesOverride) {
+    syncDynamicAccountsRegistry(accountsOverride, activitiesOverride);
+  }
+
+  const coreMetas = dynamicCoreAccounts;
+  const coordMetas = dynamicCoordinatorAccounts;
+
+  const totals: Record<
+    string,
+    { income: number; expense: number; openingBalance: number; txCount: number }
+  > = {};
+  for (const meta of coreMetas) {
+    totals[meta.id] = { income: 0, expense: 0, openingBalance: 0, txCount: 0 };
+  }
+
+  const coordinatorTotals: Record<
+    string,
+    { income: number; expense: number; openingBalance: number; txCount: number }
+  > = {};
+  for (const meta of coordMetas) {
+    coordinatorTotals[meta.id] = { income: 0, expense: 0, openingBalance: 0, txCount: 0 };
+  }
+
+  for (const tx of transactions) {
+    if (tx.status !== 'approved' && tx.status !== 'kurang_bayar') continue;
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    const coordId = normalizeCoordinatorAccountId(tx.paymentMethod);
+    if (coordId && coordinatorTotals[coordId]) {
+      coordinatorTotals[coordId].txCount += 1;
+      if (tx.type === 'income') {
+        coordinatorTotals[coordId].income += amt;
+      } else {
+        coordinatorTotals[coordId].expense += amt;
+      }
+      if (isOpeningBalanceTransaction(tx)) {
+        coordinatorTotals[coordId].openingBalance += tx.type === 'income' ? amt : -amt;
+      }
+      continue;
+    }
+    const accId = normalizeFinancialAccount(tx.paymentMethod);
+    if (!totals[accId]) {
+      totals[accId] = { income: 0, expense: 0, openingBalance: 0, txCount: 0 };
+    }
+    totals[accId].txCount += 1;
+    if (tx.type === 'income') {
+      totals[accId].income += amt;
+    } else {
+      totals[accId].expense += amt;
+    }
+    if (isOpeningBalanceTransaction(tx)) {
+      totals[accId].openingBalance += getAccountBalanceDelta(accId, tx.type, amt);
+    }
+  }
+
+  const accounts: FinancialAccountSummary[] = coreMetas.map((meta) => {
+    const stat = totals[meta.id] || { income: 0, expense: 0, openingBalance: 0, txCount: 0 };
+    const balance =
+      meta.kind === 'receivable' || meta.kind === 'credit'
+        ? stat.expense - stat.income
+        : stat.income - stat.expense;
+    return {
+      meta,
+      income: stat.income,
+      expense: stat.expense,
+      balance,
+      openingBalance: stat.openingBalance,
+      txCount: stat.txCount,
+    };
+  });
+
+  const byId = accounts.reduce(
+    (acc, item) => {
+      acc[item.meta.id] = item;
+      return acc;
+    },
+    {} as Record<FinancialAccountId, FinancialAccountSummary>
+  );
+
+  const coordinatorAccounts: CoordinatorAccountSummary[] = coordMetas.map((meta) => {
+    const stat = coordinatorTotals[meta.id] || {
+      income: 0,
+      expense: 0,
+      openingBalance: 0,
+      txCount: 0,
+    };
+    return {
+      meta,
+      income: stat.income,
+      expense: stat.expense,
+      balance: stat.income - stat.expense,
+      openingBalance: stat.openingBalance,
+      txCount: stat.txCount,
+    };
+  });
+
+  const coordinatorById = coordinatorAccounts.reduce(
+    (acc, item) => {
+      acc[item.meta.id] = item;
+      return acc;
+    },
+    {} as Record<CoordinatorAccountId, CoordinatorAccountSummary>
+  );
+
+  const coordinatorBalances: Record<CoordinatorAccountId, number> = {};
+  for (const item of coordinatorAccounts) {
+    coordinatorBalances[item.meta.id] = item.balance;
+  }
+
+  const allById: Record<string, FinancialAccountSummary | CoordinatorAccountSummary> = {
+    ...byId,
+    ...coordinatorById,
+  };
+
+  const totalCoordinatorBalance = coordinatorAccounts.reduce((sum, item) => sum + item.balance, 0);
+  const hasCoordinatorActivity = coordinatorAccounts.length > 0;
+  const liquidCashTotal = accounts
+    .filter((a) => a.meta.kind === 'asset')
+    .reduce((sum, a) => sum + a.balance, 0);
+  const totalReceivable = accounts
+    .filter((a) => a.meta.kind === 'receivable')
+    .reduce((sum, a) => sum + a.balance, 0);
+  const totalLiability = accounts
+    .filter((a) => a.meta.kind === 'liability' || a.meta.kind === 'credit')
+    .reduce((sum, a) => sum + a.balance, 0);
+  const hasNonCashActivity = accounts
+    .filter((a) => a.meta.kind !== 'asset')
+    .some((a) => a.txCount > 0);
+
+  return {
+    accounts,
+    byId,
+    coordinatorAccounts,
+    coordinatorById,
+    coordinatorBalances,
+    allById,
+    totalCoordinatorBalance,
+    hasCoordinatorActivity,
+    liquidCashTotal,
+    totalReceivable,
+    totalLiability,
+    hasNonCashActivity,
+  };
+}
+
+export function isInternalTransferCategory(category?: string | null): boolean {
+  return category === 'pindah_buku_masuk' || category === 'pindah_buku_keluar';
+}
+
+export function getAccountBalanceDelta(
+  account: TransferAccountId,
+  txType: 'income' | 'expense',
+  amount: number
+): number {
+  const amt = Math.max(0, Number(amount) || 0);
+  const meta = getTransferAccountMeta(account);
+  if (meta.kind === 'receivable' || meta.kind === 'credit') {
+    return txType === 'expense' ? amt : -amt;
+  }
+  return txType === 'income' ? amt : -amt;
+}
+
+export function getTransferLegSpecs(
+  fromAccount: TransferAccountId,
+  toAccount: TransferAccountId,
+  amount: number
+): {
+  fromType: 'income' | 'expense';
+  toType: 'income' | 'expense';
+  fromCategory: TransactionCategory;
+  toCategory: TransactionCategory;
+  fromDelta: number;
+  toDelta: number;
+  defaultTitle: string;
+  sourceDefaultTitle: string;
+  destDefaultTitle: string;
+} {
+  const fromMeta = getTransferAccountMeta(fromAccount);
+  const toMeta = getTransferAccountMeta(toAccount);
+  const fromShortLabel = fromMeta.shortLabel;
+  const toShortLabel = toMeta.shortLabel;
+
+  // Source leg: dana/nilai keluar dari akun sumber
+  const fromType: 'income' | 'expense' =
+    fromMeta.kind === 'receivable' || fromMeta.kind === 'liability' ? 'income' : 'expense';
+  // Destination leg: dana/nilai masuk/disalurkan ke akun tujuan
+  const toType: 'income' | 'expense' =
+    toMeta.kind === 'receivable' || toMeta.kind === 'liability' ? 'expense' : 'income';
+
+  const fromCategory: TransactionCategory =
+    fromType === 'income' ? 'pindah_buku_masuk' : 'pindah_buku_keluar';
+  const toCategory: TransactionCategory =
+    toType === 'income' ? 'pindah_buku_masuk' : 'pindah_buku_keluar';
+
+  const fromDelta = getAccountBalanceDelta(fromAccount, fromType, amount);
+  const toDelta = getAccountBalanceDelta(toAccount, toType, amount);
+  const defaultTitle = `Pindah Buku: ${fromShortLabel} → ${toShortLabel}`;
+  const sourceDefaultTitle =
+    fromType === 'income'
+      ? `Penerimaan ${fromShortLabel} (Pindah Buku → ${toShortLabel})`
+      : `Pindah Buku Keluar: ${fromShortLabel} → ${toShortLabel}`;
+  const destDefaultTitle =
+    toType === 'income'
+      ? `Penerimaan ${toShortLabel} (Pindah Buku dari ${fromShortLabel})`
+      : `Pindah Buku ke ${toShortLabel} (dari ${fromShortLabel})`;
+
+  return {
+    fromType,
+    toType,
+    fromCategory,
+    toCategory,
+    fromDelta,
+    toDelta,
+    defaultTitle,
+    sourceDefaultTitle,
+    destDefaultTitle,
+  };
+}
