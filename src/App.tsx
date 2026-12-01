@@ -3885,6 +3885,82 @@ export default function App() {
     }
   };
 
+  // Temporary development action: permanently delete multiple transactions in a single batch
+  const handleDeleteTransactionsBulk = async (txList: KasTransaction[]) => {
+    if (!currentUser || !profile) return;
+    const deletable = txList.filter((tx) => canCurrentUserDeleteTransaction(tx));
+    const uniqueById = new Map<string, KasTransaction>();
+    for (const tx of deletable) {
+      uniqueById.set(tx.id, tx);
+    }
+    const idsToDelete = Array.from(uniqueById.keys());
+    if (idsToDelete.length === 0) {
+      throw new Error('Tidak ada transaksi yang dapat dihapus permanen.');
+    }
+
+    const conn = requireActiveSheet();
+    if (!conn || !sheetInfo) return;
+
+    isMutatingRef.current = true;
+    try {
+      await deleteSheetRowsByKey(conn, SHEET_TABS.TRANSACTIONS, idsToDelete);
+      const deletedSet = new Set(idsToDelete);
+      const nextTxs = transactions.filter((t) => !deletedSet.has(t.id));
+      setTransactions(nextTxs);
+
+      // Recalculate lastPaidMonth for all residents affected by deleted dues rows
+      const affectedResidentsMap = new Map<string, ResidentPublic>();
+      for (const tx of uniqueById.values()) {
+        if (tx.type === 'income' && isResidentDuesCategory(tx.category)) {
+          const resident = residents.find(
+            (r) => r.uid === tx.residentUid || (r.registryId && r.registryId === tx.residentUid)
+          );
+          if (resident) {
+            affectedResidentsMap.set(resident.uid, resident);
+          }
+        }
+      }
+
+      if (affectedResidentsMap.size > 0) {
+        const nowIso = new Date().toISOString();
+        const userRows = Array.from(affectedResidentsMap.values()).map((resident) => {
+          const latestApprovedMonth = nextTxs
+            .filter(
+              (t) =>
+                isTransactionForResident(t, resident) &&
+                t.type === 'income' &&
+                isResidentDuesCategory(t.category) &&
+                t.status === 'approved'
+            )
+            .map((t) => t.billingMonth)
+            .sort()
+            .pop();
+          return userProfileToRow({
+            ...resident,
+            lastPaidMonth: latestApprovedMonth || '',
+            updatedAt: nowIso,
+          });
+        });
+        try {
+          await upsertSheetRowsByKey(conn, SHEET_TABS.USERS, userRows);
+        } catch (userErr) {
+          if (userErr instanceof SheetsAuthExpiredError) throw userErr;
+        }
+      }
+
+      await refreshSpreadsheetData(conn, true);
+      showToast(
+        'Hapus Massal Berhasil',
+        `${idsToDelete.length} transaksi berhasil dihapus permanen.`
+      );
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
+      else throw err;
+    } finally {
+      isMutatingRef.current = false;
+    }
+  };
+
   const handleSendPaymentReminders = async (
     unpaidResidents: ResidentPublic[],
     yearMonth: string
@@ -5662,6 +5738,7 @@ export default function App() {
                       onCancelTransaction={handleCancelTransaction}
                       onResubmitTransaction={handleResubmitTransaction}
                       onDeleteTransaction={handleDeleteTransaction}
+                      onDeleteTransactionsBulk={handleDeleteTransactionsBulk}
                     />
                   )}
 

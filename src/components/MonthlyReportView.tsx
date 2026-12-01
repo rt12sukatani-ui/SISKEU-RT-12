@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -298,6 +298,14 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
   const [reminderFeedback, setReminderFeedback] = useState<string | null>(null);
   const [clickedAction, setClickedAction] = useState<'csv' | 'print' | null>(null);
   const clickTimerRef = useRef<number | null>(null);
+  const kpiGridRef = useRef<HTMLDivElement | null>(null);
+  const kpiBoxIncomeRef = useRef<HTMLDivElement | null>(null);
+  const kpiBoxExpenseRef = useRef<HTMLDivElement | null>(null);
+  const kpiBoxNetRef = useRef<HTMLDivElement | null>(null);
+  const kpiNetLabelRef = useRef<HTMLParagraphElement | null>(null);
+  const kpiValueIncomeRef = useRef<HTMLParagraphElement | null>(null);
+  const kpiValueExpenseRef = useRef<HTMLParagraphElement | null>(null);
+  const kpiValueNetRef = useRef<HTMLParagraphElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -363,6 +371,105 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
     .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
   const monthNet = monthIncome - monthExpense;
+
+  const fitUniformKpiFontSize = useCallback(() => {
+    const grid = kpiGridRef.current;
+    const boxes = [kpiBoxIncomeRef.current, kpiBoxExpenseRef.current, kpiBoxNetRef.current];
+    const values = [kpiValueIncomeRef.current, kpiValueExpenseRef.current, kpiValueNetRef.current];
+    if (!grid || boxes.some((b) => !b) || values.some((v) => !v)) return;
+
+    const validBoxes = boxes as HTMLDivElement[];
+    const validValues = values as HTMLParagraphElement[];
+    if (validBoxes.some((b) => b.clientWidth <= 0)) return;
+
+    const getAvailableWidth = (boxEl: HTMLDivElement, isNetBox: boolean): number => {
+      const cs = window.getComputedStyle(boxEl);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const borderX =
+        (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+      let avail = boxEl.getBoundingClientRect().width - padX - borderX;
+      if (isNetBox && cs.display === 'flex' && kpiNetLabelRef.current) {
+        const gap = parseFloat(cs.columnGap || cs.gap) || 0;
+        const labelWidth = kpiNetLabelRef.current.getBoundingClientRect().width;
+        avail -= labelWidth + gap;
+      }
+      return Math.max(0, avail);
+    };
+
+    const availableWidths = validBoxes.map((b, idx) => getAvailableWidth(b, idx === 2));
+    if (availableWidths.some((w) => w <= 0)) return;
+
+    const range = document.createRange();
+    const doesSizeFit = (sizePx: number): boolean => {
+      grid.style.setProperty('--kpi-value-size', `${sizePx}px`);
+      for (let i = 0; i < validValues.length; i += 1) {
+        range.selectNodeContents(validValues[i]);
+        const textWidth = range.getBoundingClientRect().width;
+        if (textWidth > availableWidths[i] - 1) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const MAX_FONT_PX = 30;
+    const MIN_FONT_PX = 8;
+
+    if (doesSizeFit(MAX_FONT_PX)) {
+      return;
+    }
+
+    let lo = MIN_FONT_PX;
+    let hi = MAX_FONT_PX;
+    for (let step = 0; step < 9; step += 1) {
+      const mid = (lo + hi) / 2;
+      if (doesSizeFit(mid)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+
+    const finalSize = Math.floor(lo * 10) / 10;
+    grid.style.setProperty('--kpi-value-size', `${finalSize}px`);
+  }, []);
+
+  useLayoutEffect(() => {
+    fitUniformKpiFontSize();
+  }, [fitUniformKpiFontSize, monthIncome, monthExpense, monthNet, selectedMonth]);
+
+  useEffect(() => {
+    const grid = kpiGridRef.current;
+    if (!grid) return;
+
+    let rafId: number | null = null;
+    const scheduleFit = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        fitUniformKpiFontSize();
+      });
+    };
+
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleFit) : null;
+    observer?.observe(grid);
+    window.addEventListener('resize', scheduleFit);
+
+    let cancelled = false;
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) fitUniformKpiFontSize();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', scheduleFit);
+    };
+  }, [fitUniformKpiFontSize]);
 
   const accountSummaries = useMemo(
     () => computeFinancialAccountSummaries(scopedTransactions, financialAccounts, activities),
@@ -717,7 +824,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
         <div>
           <h1 className="text-base sm:text-2xl font-extrabold tracking-tight leading-tight text-slate-900 dark:text-slate-100">
-            Laporan Keuangan Bulanan Otomatis
+            Laporan Keuangan Bulanan
           </h1>
           <p className="text-[11px] sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5 sm:mt-1 leading-snug">
             {rtSettings.rtName} · {rtSettings.rwName} · Rekap periode {formatMonthLabel(selectedMonth)}
@@ -764,35 +871,54 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
       </div>
 
       {/* 3-Column Monthly KPI Summary */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-4">
-        <div className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-6">
+      <div ref={kpiGridRef} className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-4">
+        <div
+          ref={kpiBoxIncomeRef}
+          className="min-w-0 rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-6"
+        >
           <div className="flex items-center justify-between gap-1.5">
             <p className="text-[10.5px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 leading-tight truncate">
               Pemasukan Terverifikasi
             </p>
             <ArrowDownLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           </div>
-          <p className="mt-1 sm:mt-2.5 font-mono-num text-sm sm:text-3xl font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums leading-tight">
+          <p
+            ref={kpiValueIncomeRef}
+            className="mt-1 sm:mt-2.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap font-mono-num text-[length:var(--kpi-value-size,30px)] font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums leading-tight"
+          >
             {formatRupiah(monthIncome)}
           </p>
         </div>
-        <div className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-6">
+        <div
+          ref={kpiBoxExpenseRef}
+          className="min-w-0 rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-6"
+        >
           <div className="flex items-center justify-between gap-1.5">
             <p className="text-[10.5px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 leading-tight truncate">
               Pengeluaran Operasional
             </p>
             <ArrowUpRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-600 dark:text-red-400 shrink-0" />
           </div>
-          <p className="mt-1 sm:mt-2.5 font-mono-num text-sm sm:text-3xl font-extrabold text-red-600 dark:text-red-400 tabular-nums leading-tight">
+          <p
+            ref={kpiValueExpenseRef}
+            className="mt-1 sm:mt-2.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap font-mono-num text-[length:var(--kpi-value-size,30px)] font-extrabold text-red-600 dark:text-red-400 tabular-nums leading-tight"
+          >
             {formatRupiah(monthExpense)}
           </p>
         </div>
-        <div className="col-span-2 sm:col-span-1 rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-6 flex items-center justify-between sm:block gap-2">
-          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 leading-tight">
+        <div
+          ref={kpiBoxNetRef}
+          className="min-w-0 col-span-2 sm:col-span-1 rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 sm:p-6 flex items-center justify-between sm:block gap-2"
+        >
+          <p
+            ref={kpiNetLabelRef}
+            className="shrink-0 text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 leading-tight"
+          >
             Surplus / Selisih Bulan Ini
           </p>
           <p
-            className={`sm:mt-2.5 font-mono-num text-sm sm:text-3xl font-extrabold tabular-nums leading-tight ${
+            ref={kpiValueNetRef}
+            className={`sm:mt-2.5 min-w-0 max-w-full overflow-hidden whitespace-nowrap font-mono-num text-[length:var(--kpi-value-size,30px)] font-extrabold tabular-nums leading-tight ${
               monthNet >= 0
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : 'text-red-600 dark:text-red-400'

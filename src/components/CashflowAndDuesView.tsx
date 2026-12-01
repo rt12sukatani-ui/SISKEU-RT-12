@@ -7,6 +7,7 @@ import {
   Banknote,
   Camera,
   Check,
+  CheckSquare,
   Clock,
   Copy,
   CreditCard,
@@ -217,6 +218,7 @@ interface CashflowAndDuesViewProps {
     tx: KasTransaction,
     pairedTransferTxId?: string
   ) => Promise<void>;
+  onDeleteTransactionsBulk?: (txs: KasTransaction[]) => Promise<void>;
 }
 
 export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
@@ -250,6 +252,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   onCancelTransaction,
   onResubmitTransaction,
   onDeleteTransaction,
+  onDeleteTransactionsBulk,
 }) => {
   const canRecordIncomeOrVerify = canManageKas && (canManageKasIncomeAndVerify ?? true);
   const isExpenseTransferOnlyKas = canManageKas && !canRecordIncomeOrVerify;
@@ -817,6 +820,13 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const [deleteTxError, setDeleteTxError] = useState<string | null>(null);
   const [deletingTxBusy, setDeletingTxBusy] = useState(false);
 
+  // Temporary development bulk permanent delete state
+  const [bulkSelectMode, setBulkSelectMode] = useState(false);
+  const [selectedBulkDeleteIds, setSelectedBulkDeleteIds] = useState<string[]>([]);
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null);
+  const [bulkDeletingBusy, setBulkDeletingBusy] = useState(false);
+
   useBodyScrollLock(
     showDuesForm ||
       showAdminEntryForm ||
@@ -824,6 +834,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       Boolean(editingTx) ||
       Boolean(cancellingTx) ||
       Boolean(deletingTx) ||
+      bulkDeleteModalOpen ||
       Boolean(previewImage) ||
       Boolean(rejectingTx)
   );
@@ -1562,6 +1573,36 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       );
     } finally {
       setDeletingTxBusy(false);
+    }
+  };
+
+  const toggleBulkSelectTx = (txId: string) => {
+    setSelectedBulkDeleteIds((prev) =>
+      prev.includes(txId) ? prev.filter((id) => id !== txId) : [...prev, txId]
+    );
+  };
+
+  const exitBulkSelectMode = () => {
+    setBulkSelectMode(false);
+    setSelectedBulkDeleteIds([]);
+    setBulkDeleteError(null);
+  };
+
+  const handleConfirmBulkDeleteTransactions = async (txList: KasTransaction[]) => {
+    if (!onDeleteTransactionsBulk || txList.length === 0) return;
+    setBulkDeleteError(null);
+    setBulkDeletingBusy(true);
+    try {
+      await onDeleteTransactionsBulk(txList);
+      setBulkDeleteModalOpen(false);
+      setBulkSelectMode(false);
+      setSelectedBulkDeleteIds([]);
+    } catch (err) {
+      setBulkDeleteError(
+        err instanceof Error ? err.message : 'Gagal menghapus transaksi secara massal.'
+      );
+    } finally {
+      setBulkDeletingBusy(false);
     }
   };
 
@@ -5595,81 +5636,198 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       </div>
 
       {/* Transaction Ledger List */}
-      <section className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <div className="divide-y divide-slate-100 dark:divide-slate-800">
-          {filteredTransactions.length === 0 ? (
-            <div className="p-6 sm:p-10 text-center space-y-2.5 sm:space-y-3">
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                {searchQuery
-                  ? `Tidak ada transaksi yang cocok dengan "${searchQuery}".`
-                  : filterAccount !== 'all'
-                  ? `Belum ada transaksi pada akun ${getPaymentMethodLabel(filterAccount)}.`
-                  : 'Tidak ada transaksi pada kategori ini.'}
-              </p>
-              {(searchQuery || filterAccount !== 'all') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setFilterAccount('all');
-                  }}
-                  className="min-h-[36px] sm:min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                >
-                  Reset Filter
-                </button>
-              )}
-            </div>
-          ) : (
-            filteredTransactions.map((tx) => {
-              const isIncome = tx.type === 'income';
-              const isCancelled = tx.status === 'cancelled';
-              const isCancelledOrRejected = isTransactionCancelledOrRejected(tx);
-              const hasPembaruan = isTransactionResubmitted(tx);
-              const isOwnedByCurrentUser = canModifyTransaction(tx);
-              const isDeletableByCurrentUser = canDeleteTransaction(tx);
-              const isMonthlyDues = isIncome && isResidentDuesCategory(tx.category);
-              const effectiveResident: ResidentPublic = residentMap.get(tx.residentUid) || {
-                uid: tx.residentUid,
-                displayName: tx.residentName,
-                houseBlock: tx.houseBlock,
-                residentStatus: 'tetap',
-                familyStatus: tx.familyStatus || 'umum',
-                elderlyMode: false,
-                communityId: 'warga_rt',
-              };
-              const txLedger = isMonthlyDues
-                ? calculateResidentLedger(effectiveResident, transactions, tx.billingMonth)
-                : null;
-              const txPreview =
-                isMonthlyDues && !isCancelledOrRejected
-                  ? previewPaymentPeriodCoverage(
-                      effectiveResident,
-                      transactions.filter((t) => t.id !== tx.id),
-                      tx.billingMonth,
-                      tx.amount
-                    )
-                  : null;
-              const txFamily = txLedger?.familyStatus || tx.familyStatus || effectiveResident.familyStatus || 'umum';
-              const txTariff = txLedger?.requiredTariff || getRequiredTariff(txFamily);
-              const isSettledMonth = Boolean(txLedger && txLedger.status === 'lunas');
-              const txUnderpaid =
-                isMonthlyDues &&
-                !isCancelledOrRejected &&
-                !isSettledMonth &&
-                (txLedger?.status === 'kurang_bayar' || tx.status === 'kurang_bayar');
+      {(() => {
+        const deletableFilteredTransactions = filteredTransactions.filter((tx) =>
+          canDeleteTransaction(tx)
+        );
+        const selectedIdSet = new Set(selectedBulkDeleteIds);
+        const existingDeletableSelectedTxs = transactions.filter(
+          (tx) => selectedIdSet.has(tx.id) && canDeleteTransaction(tx)
+        );
+        const allFilteredDeletableSelected =
+          deletableFilteredTransactions.length > 0 &&
+          deletableFilteredTransactions.every((tx) => selectedIdSet.has(tx.id));
 
-              const matchedActivity = isBendahara ? findActivityForTransaction(tx) : null;
-              const showPindahBukuBtn =
-                !isCancelledOrRejected && isBendahara && isActivityCategoryTransaction(tx);
+        const handleToggleSelectAllFiltered = () => {
+          if (allFilteredDeletableSelected) {
+            const filteredIdSet = new Set(deletableFilteredTransactions.map((tx) => tx.id));
+            setSelectedBulkDeleteIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
+          } else {
+            setSelectedBulkDeleteIds((prev) => {
+              const merged = new Set(prev);
+              for (const tx of deletableFilteredTransactions) {
+                merged.add(tx.id);
+              }
+              return Array.from(merged);
+            });
+          }
+        };
 
-              return (
-                <div
-                  key={tx.id}
-                  className={`px-3 py-2.5 sm:px-6 sm:py-4 flex items-start sm:items-center justify-between gap-2 sm:gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors ${
-                    isCancelled ? 'bg-slate-50/50 dark:bg-slate-900/60 opacity-80' : ''
-                  }`}
-                >
-                  <div className="flex items-start gap-2 sm:gap-3.5 min-w-0 flex-1">
+        return (
+          <section className="rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            {onDeleteTransactionsBulk && deletableFilteredTransactions.length > 0 && (
+              <div
+                className={`px-3 py-2 sm:px-6 sm:py-3 border-b flex flex-wrap items-center justify-between gap-2 transition-colors ${
+                  bulkSelectMode
+                    ? 'bg-red-50/75 dark:bg-red-950/30 border-red-200 dark:border-red-900/70'
+                    : 'bg-slate-50/70 dark:bg-slate-900/60 border-slate-100 dark:border-slate-800'
+                }`}
+              >
+                {!bulkSelectMode ? (
+                  <>
+                    <span className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Menampilkan {filteredTransactions.length} transaksi
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkSelectMode(true);
+                        setSelectedBulkDeleteIds([]);
+                        setBulkDeleteError(null);
+                      }}
+                      className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                      <span>Hapus Massal</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredDeletableSelected}
+                          onChange={handleToggleSelectAllFiltered}
+                          className="h-4 w-4 rounded border-red-300 text-red-600 accent-red-600 cursor-pointer"
+                        />
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {allFilteredDeletableSelected
+                            ? 'Batal Pilih Semua'
+                            : `Pilih Semua (${deletableFilteredTransactions.length})`}
+                        </span>
+                      </label>
+                      <span className="text-[11px] sm:text-xs font-bold text-red-700 dark:text-red-300">
+                        {existingDeletableSelectedTxs.length} dipilih
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                      <button
+                        type="button"
+                        onClick={exitBulkSelectMode}
+                        className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={existingDeletableSelectedTxs.length === 0}
+                        onClick={() => {
+                          setBulkDeleteError(null);
+                          setBulkDeleteModalOpen(true);
+                        }}
+                        className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Hapus Permanen ({existingDeletableSelectedTxs.length})</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredTransactions.length === 0 ? (
+                <div className="p-6 sm:p-10 text-center space-y-2.5 sm:space-y-3">
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                    {searchQuery
+                      ? `Tidak ada transaksi yang cocok dengan "${searchQuery}".`
+                      : filterAccount !== 'all'
+                      ? `Belum ada transaksi pada akun ${getPaymentMethodLabel(filterAccount)}.`
+                      : 'Tidak ada transaksi pada kategori ini.'}
+                  </p>
+                  {(searchQuery || filterAccount !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setFilterAccount('all');
+                      }}
+                      className="min-h-[36px] sm:min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      Reset Filter
+                    </button>
+                  )}
+                </div>
+              ) : (
+                filteredTransactions.map((tx) => {
+                  const isIncome = tx.type === 'income';
+                  const isCancelled = tx.status === 'cancelled';
+                  const isCancelledOrRejected = isTransactionCancelledOrRejected(tx);
+                  const hasPembaruan = isTransactionResubmitted(tx);
+                  const isOwnedByCurrentUser = canModifyTransaction(tx);
+                  const isDeletableByCurrentUser = canDeleteTransaction(tx);
+                  const isSelectedForBulkDelete = bulkSelectMode && selectedIdSet.has(tx.id);
+                  const isMonthlyDues = isIncome && isResidentDuesCategory(tx.category);
+                  const effectiveResident: ResidentPublic = residentMap.get(tx.residentUid) || {
+                    uid: tx.residentUid,
+                    displayName: tx.residentName,
+                    houseBlock: tx.houseBlock,
+                    residentStatus: 'tetap',
+                    familyStatus: tx.familyStatus || 'umum',
+                    elderlyMode: false,
+                    communityId: 'warga_rt',
+                  };
+                  const txLedger = isMonthlyDues
+                    ? calculateResidentLedger(effectiveResident, transactions, tx.billingMonth)
+                    : null;
+                  const txPreview =
+                    isMonthlyDues && !isCancelledOrRejected
+                      ? previewPaymentPeriodCoverage(
+                          effectiveResident,
+                          transactions.filter((t) => t.id !== tx.id),
+                          tx.billingMonth,
+                          tx.amount
+                        )
+                      : null;
+                  const txFamily = txLedger?.familyStatus || tx.familyStatus || effectiveResident.familyStatus || 'umum';
+                  const txTariff = txLedger?.requiredTariff || getRequiredTariff(txFamily);
+                  const isSettledMonth = Boolean(txLedger && txLedger.status === 'lunas');
+                  const txUnderpaid =
+                    isMonthlyDues &&
+                    !isCancelledOrRejected &&
+                    !isSettledMonth &&
+                    (txLedger?.status === 'kurang_bayar' || tx.status === 'kurang_bayar');
+
+                  const matchedActivity = isBendahara ? findActivityForTransaction(tx) : null;
+                  const showPindahBukuBtn =
+                    !isCancelledOrRejected && isBendahara && isActivityCategoryTransaction(tx);
+
+                  return (
+                    <div
+                      key={tx.id}
+                      className={`px-3 py-2.5 sm:px-6 sm:py-4 flex items-start sm:items-center justify-between gap-2 sm:gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors ${
+                        isSelectedForBulkDelete
+                          ? 'bg-red-50/60 dark:bg-red-950/25'
+                          : isCancelled
+                          ? 'bg-slate-50/50 dark:bg-slate-900/60 opacity-80'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 sm:gap-3.5 min-w-0 flex-1">
+                        {bulkSelectMode && (
+                          <label className="pt-1 sm:pt-2 pr-0.5 flex items-center justify-center shrink-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={!isDeletableByCurrentUser}
+                              checked={isSelectedForBulkDelete}
+                              onChange={() => toggleBulkSelectTx(tx.id)}
+                              aria-label={`Pilih transaksi ${getTransactionDisplayTitle(tx)} untuk dihapus permanen`}
+                              className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-red-600 accent-red-600 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            />
+                          </label>
+                        )}
                     <div
                       className={`w-7 h-7 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 mt-0.5 sm:mt-0 ${
                         isCancelled
@@ -5887,10 +6045,12 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   </div>
                 </div>
               );
-            })
-          )}
-        </div>
-      </section>
+              })
+              )}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Photo Proof Lightbox Modal */}
       {previewImage && (
@@ -6620,6 +6780,90 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   className="min-h-[44px] px-5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
                 >
                   {deletingTxBusy ? 'Menghapus...' : 'Hapus Permanen'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Temporary Development Bulk Permanent Delete Confirmation Modal */}
+      {bulkDeleteModalOpen && (() => {
+        const selectedSet = new Set(selectedBulkDeleteIds);
+        const selectedTxs = transactions.filter(
+          (tx) => selectedSet.has(tx.id) && canDeleteTransaction(tx)
+        );
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi Hapus Permanen Massal"
+            onClick={() => !bulkDeletingBusy && setBulkDeleteModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-lg w-full max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto"
+            >
+              <div className="p-5 sm:p-6 pb-3 flex items-start gap-3 shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
+                    Hapus Permanen {selectedTxs.length} Transaksi?
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    Opsi ini aktif sementara untuk kepentingan pengembangan. Semua transaksi yang
+                    dipilih akan dihapus permanen dari riwayat dan Google Spreadsheet serta tidak
+                    dapat dikembalikan.
+                  </p>
+                </div>
+              </div>
+
+              {bulkDeleteError && (
+                <div className="mx-5 sm:mx-6 mb-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300 shrink-0">
+                  {bulkDeleteError}
+                </div>
+              )}
+
+              <div className="mx-5 sm:mx-6 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-800">
+                {selectedTxs.map((tx) => (
+                  <div key={tx.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {getTransactionDisplayTitle(tx)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {tx.residentName} · {tx.houseBlock} · {getPaymentMethodLabel(tx.paymentMethod)}
+                        {tx.status === 'cancelled' ? ' · Batal' : ''}
+                      </p>
+                    </div>
+                    <p className="font-mono-num text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 shrink-0">
+                      {tx.type === 'income' ? '+' : '-'}
+                      {formatRupiah(tx.amount)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-5 sm:p-6 pt-4 pb-safe flex justify-end gap-2.5 shrink-0">
+                <CancelButton
+                  disabled={bulkDeletingBusy}
+                  onClick={() => setBulkDeleteModalOpen(false)}
+                  className="min-h-[44px] px-4 rounded-xl text-sm"
+                >
+                  Tutup
+                </CancelButton>
+                <button
+                  type="button"
+                  disabled={bulkDeletingBusy || selectedTxs.length === 0}
+                  onClick={() => void handleConfirmBulkDeleteTransactions(selectedTxs)}
+                  className="min-h-[44px] px-5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  {bulkDeletingBusy
+                    ? 'Menghapus...'
+                    : `Hapus Permanen (${selectedTxs.length})`}
                 </button>
               </div>
             </div>
