@@ -27,6 +27,7 @@ import type {
   TransactionRevisionTag,
   TransactionStatus,
   TransactionType,
+  TransferAccountId,
   UserAccountLookup,
   UserNotification,
   VerificationStatus,
@@ -653,6 +654,10 @@ function parseTransactionCommunityMeta(raw: string): {
   createdByUid?: string;
   revisionTag?: TransactionRevisionTag;
   resubmittedFromId?: string;
+  transferFromAccount?: TransferAccountId;
+  transferToAccount?: TransferAccountId;
+  transferFromChannel?: 'tunai' | 'transfer';
+  transferToChannel?: 'tunai' | 'transfer';
 } {
   const trimmed = (raw || '').trim();
   if (!trimmed) return { communityId: 'warga_rt' };
@@ -661,6 +666,10 @@ function parseTransactionCommunityMeta(raw: string): {
   let createdByUid: string | undefined;
   let revisionTag: TransactionRevisionTag | undefined;
   let resubmittedFromId: string | undefined;
+  let transferFromAccount: TransferAccountId | undefined;
+  let transferToAccount: TransferAccountId | undefined;
+  let transferFromChannel: 'tunai' | 'transfer' | undefined;
+  let transferToChannel: 'tunai' | 'transfer' | undefined;
 
   for (let i = 1; i < parts.length; i++) {
     const part = parts[i];
@@ -675,10 +684,31 @@ function parseTransactionCommunityMeta(raw: string): {
     } else if (part.startsWith('orig=')) {
       const val = part.slice(5).trim();
       if (val) resubmittedFromId = val;
+    } else if (part.startsWith('tf=')) {
+      const val = part.slice(3).trim();
+      if (val) transferFromAccount = val as TransferAccountId;
+    } else if (part.startsWith('tt=')) {
+      const val = part.slice(3).trim();
+      if (val) transferToAccount = val as TransferAccountId;
+    } else if (part.startsWith('fc=')) {
+      const val = part.slice(3).trim();
+      if (val === 'tunai' || val === 'transfer') transferFromChannel = val;
+    } else if (part.startsWith('tc=')) {
+      const val = part.slice(3).trim();
+      if (val === 'tunai' || val === 'transfer') transferToChannel = val;
     }
   }
 
-  return { communityId, createdByUid, revisionTag, resubmittedFromId };
+  return {
+    communityId,
+    createdByUid,
+    revisionTag,
+    resubmittedFromId,
+    transferFromAccount,
+    transferToAccount,
+    transferFromChannel,
+    transferToChannel,
+  };
 }
 
 function encodeTransactionCommunityMeta(tx: KasTransaction): string {
@@ -692,6 +722,18 @@ function encodeTransactionCommunityMeta(tx: KasTransaction): string {
   }
   if (tx.resubmittedFromId?.trim()) {
     tokens.push(`orig=${tx.resubmittedFromId.trim().replace(/\|/g, '')}`);
+  }
+  if (tx.transferFromAccount?.trim()) {
+    tokens.push(`tf=${tx.transferFromAccount.trim().replace(/\|/g, '')}`);
+  }
+  if (tx.transferToAccount?.trim()) {
+    tokens.push(`tt=${tx.transferToAccount.trim().replace(/\|/g, '')}`);
+  }
+  if (tx.transferFromChannel === 'tunai' || tx.transferFromChannel === 'transfer') {
+    tokens.push(`fc=${tx.transferFromChannel}`);
+  }
+  if (tx.transferToChannel === 'tunai' || tx.transferToChannel === 'transfer') {
+    tokens.push(`tc=${tx.transferToChannel}`);
   }
   return tokens.join('|');
 }

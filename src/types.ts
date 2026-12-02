@@ -45,6 +45,7 @@ export type TransactionCategory =
   | 'kegiatan_administrasi'
   | 'kegiatan_atk_laporan'
   // Internal / Akun Keuangan
+  | 'pindah_buku'
   | 'pindah_buku_masuk'
   | 'pindah_buku_keluar'
   | 'saldo_awal'
@@ -309,6 +310,10 @@ export interface KasTransaction {
   createdByUid?: string;
   revisionTag?: TransactionRevisionTag;
   resubmittedFromId?: string;
+  transferFromAccount?: TransferAccountId;
+  transferToAccount?: TransferAccountId;
+  transferFromChannel?: 'tunai' | 'transfer';
+  transferToChannel?: 'tunai' | 'transfer';
   createdAt?: unknown;
   updatedAt?: unknown;
   isOfflinePending?: boolean;

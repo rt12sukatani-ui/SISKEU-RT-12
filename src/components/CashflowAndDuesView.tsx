@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
@@ -56,6 +57,7 @@ import {
   formatNominalInput,
   formatRupiah,
   formatTimestamp,
+  getAccountMethodBalanceBreakdown,
   getCategoryLabel,
   getCurrentYearMonth,
   getDefaultCategoryForAccount,
@@ -66,6 +68,8 @@ import {
   getResidentMonthDuesSummary,
   getResidentPaidMonthsCoverage,
   getTransactionDisplayTitle,
+  getTransactionMethodDisplayLabel,
+  getTransactionPaymentChannel,
   getTransactionPaymentMethodLabel,
   getTransferAccountMeta,
   getTransferLegSpecs,
@@ -80,6 +84,7 @@ import {
   parseNominalInput,
   previewPaymentPeriodCoverage,
   TRANSACTION_CATEGORY_GROUPS,
+  validateSourceAccountBalance,
 } from '../utils/format';
 import {
   getCoordinatorActivityMeta,
@@ -166,6 +171,8 @@ interface CashflowAndDuesViewProps {
   onAdminTransferAccounts: (data: {
     fromAccount: TransferAccountId;
     toAccount: TransferAccountId;
+    fromChannel?: 'tunai' | 'transfer';
+    toChannel?: 'tunai' | 'transfer';
     amount: number;
     billingMonth: string;
     title: string;
@@ -355,6 +362,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const clickTimerRef = useRef<number | null>(null);
   const transactionsSectionRef = useRef<HTMLDivElement | null>(null);
   const adminFormScrollRef = useRef<HTMLDivElement | null>(null);
+  const adminSubmitLockRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -742,20 +750,49 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     financialAccounts,
     activities
   );
+  type TransferEndpointId = 'keu_rt_bank' | 'keu_rt_tunai' | TransferAccountId;
+  const parseTransferEndpoint = (
+    endpoint: TransferEndpointId
+  ): { accountId: TransferAccountId; fixedChannel: 'tunai' | 'transfer' | null } => {
+    if (endpoint === 'keu_rt_bank') {
+      return { accountId: 'keu_rt', fixedChannel: 'transfer' };
+    }
+    if (endpoint === 'keu_rt_tunai') {
+      return { accountId: 'keu_rt', fixedChannel: 'tunai' };
+    }
+    return { accountId: endpoint, fixedChannel: null };
+  };
+
+  const keuRtBreakdown = getAccountMethodBalanceBreakdown(transactions, 'keu_rt', {
+    accountsOverride: financialAccounts,
+    activitiesOverride: activities,
+  });
+
   const allTransferAccountIds: TransferAccountId[] = [
     ...accountSummaries.accounts.map((a) => a.meta.id),
     ...accountSummaries.coordinatorAccounts.map((c) => c.meta.id),
   ];
 
+  // For managers (non-scoped-coordinator), Keu. RT is split into Keu. RT · Bank and Keu. RT · Tunai
+  const allTransferEndpointIds: TransferEndpointId[] = [
+    ...(accountSummaries.byId['keu_rt'] ? (['keu_rt_bank', 'keu_rt_tunai'] as TransferEndpointId[]) : []),
+    ...accountSummaries.accounts.filter((a) => a.meta.id !== 'keu_rt').map((a) => a.meta.id),
+    ...accountSummaries.coordinatorAccounts.map((c) => c.meta.id),
+  ];
+
   // Account transfer (Pindah Buku) source & target
   // Koordinator: strictly 1-way from their own account -> Keu. RT
-  const [transferFrom, setTransferFrom] = useState<TransferAccountId>(
-    isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : 'keu_rt'
+  const [transferFrom, setTransferFrom] = useState<TransferEndpointId>(
+    isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : 'keu_rt_bank'
   );
-  const [transferTo, setTransferTo] = useState<TransferAccountId>(
-    isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : 'pinjaman'
+  const [transferTo, setTransferTo] = useState<TransferEndpointId>(
+    isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : 'keu_rt_tunai'
   );
   const [transferPaymentMethod, setTransferPaymentMethod] = useState<'transfer' | 'tunai'>('tunai');
+  const [expenseSourceAccount, setExpenseSourceAccount] = useState<TransferAccountId>(
+    isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : 'keu_rt'
+  );
+  const [expensePaymentMethod, setExpensePaymentMethod] = useState<'transfer' | 'tunai'>('tunai');
 
   useEffect(() => {
     if (isScopedCoordinator && assignedCoordinatorAccount) {
@@ -765,15 +802,25 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       if (transferTo !== 'keu_rt') {
         setTransferTo('keu_rt');
       }
+      if (expenseSourceAccount !== assignedCoordinatorAccount) {
+        setExpenseSourceAccount(assignedCoordinatorAccount);
+      }
     } else {
-      const validIds = new Set<string>(allTransferAccountIds);
-      const nextFrom = validIds.has(transferFrom) ? transferFrom : 'keu_rt';
+      const validEndpointIds = new Set<string>(allTransferEndpointIds);
+      const validAccountIds = new Set<string>(allTransferAccountIds);
+      const nextFrom: TransferEndpointId = validEndpointIds.has(transferFrom)
+        ? transferFrom
+        : allTransferEndpointIds[0] || 'keu_rt_bank';
       if (nextFrom !== transferFrom) {
         setTransferFrom(nextFrom);
       }
-      if (!validIds.has(transferTo) || transferTo === nextFrom) {
-        const fallbackTo = allTransferAccountIds.find((id) => id !== nextFrom) || 'pinjaman';
+      if (!validEndpointIds.has(transferTo) || transferTo === nextFrom) {
+        const fallbackTo: TransferEndpointId =
+          allTransferEndpointIds.find((id) => id !== nextFrom) || 'keu_rt_tunai';
         setTransferTo(fallbackTo);
+      }
+      if (!validAccountIds.has(expenseSourceAccount)) {
+        setExpenseSourceAccount('keu_rt');
       }
     }
   }, [
@@ -781,6 +828,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     assignedCoordinatorAccount,
     transferFrom,
     transferTo,
+    expenseSourceAccount,
     financialAccounts,
     activities,
   ]);
@@ -839,17 +887,81 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       Boolean(rejectingTx)
   );
 
-  const activeAccountMeta = getTransferAccountMeta(adminMethod);
+  const effectiveExpenseSourceAccount: TransferAccountId =
+    isScopedCoordinator && assignedCoordinatorAccount
+      ? assignedCoordinatorAccount
+      : expenseSourceAccount;
+  const activeAccountMeta = getTransferAccountMeta(
+    adminType === 'expense' ? effectiveExpenseSourceAccount : adminMethod
+  );
   const parsedAdminAmount = parseNominalInput(adminAmount);
-  const effectiveTransferFromAccount: TransferAccountId =
+  const effectiveTransferFromEndpoint: TransferEndpointId =
     isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : transferFrom;
-  const effectiveTransferToAccount: TransferAccountId =
+  const effectiveTransferToEndpoint: TransferEndpointId =
     isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : transferTo;
+  const transferFromParsed = parseTransferEndpoint(effectiveTransferFromEndpoint);
+  const transferToParsed = parseTransferEndpoint(effectiveTransferToEndpoint);
+  const effectiveTransferFromAccount: TransferAccountId = transferFromParsed.accountId;
+  const effectiveTransferToAccount: TransferAccountId = transferToParsed.accountId;
+  const effectiveTransferFromChannel: 'tunai' | 'transfer' =
+    transferFromParsed.fixedChannel ?? transferPaymentMethod;
+  const effectiveTransferToChannel: 'tunai' | 'transfer' =
+    transferToParsed.fixedChannel ?? effectiveTransferFromChannel;
+  const isKeuRtInternalChannelTransfer =
+    effectiveTransferFromAccount === 'keu_rt' &&
+    effectiveTransferToAccount === 'keu_rt' &&
+    effectiveTransferFromChannel !== effectiveTransferToChannel;
+
   const transferPreviewSpecs = getTransferLegSpecs(
     effectiveTransferFromAccount,
     effectiveTransferToAccount,
-    parsedAdminAmount
+    parsedAdminAmount,
+    {
+      fromChannel:
+        effectiveTransferFromAccount === 'keu_rt' ? effectiveTransferFromChannel : undefined,
+      toChannel: effectiveTransferToAccount === 'keu_rt' ? effectiveTransferToChannel : undefined,
+    }
   );
+
+  const expenseSourceBreakdown = getAccountMethodBalanceBreakdown(
+    transactions,
+    effectiveExpenseSourceAccount,
+    { accountsOverride: financialAccounts, activitiesOverride: activities }
+  );
+  const expenseBalanceCheck = validateSourceAccountBalance({
+    transactions,
+    sourceAccountId: effectiveExpenseSourceAccount,
+    channel: expensePaymentMethod,
+    amount: parsedAdminAmount,
+    accountsOverride: financialAccounts,
+    activitiesOverride: activities,
+  });
+
+  const transferSourceBreakdown = getAccountMethodBalanceBreakdown(
+    transactions,
+    effectiveTransferFromAccount,
+    { accountsOverride: financialAccounts, activitiesOverride: activities }
+  );
+  const transferDestBreakdown = getAccountMethodBalanceBreakdown(
+    transactions,
+    effectiveTransferToAccount,
+    { accountsOverride: financialAccounts, activitiesOverride: activities }
+  );
+  const transferBalanceCheck = validateSourceAccountBalance({
+    transactions,
+    sourceAccountId: effectiveTransferFromAccount,
+    channel: effectiveTransferFromChannel,
+    amount: parsedAdminAmount,
+    enforceForDelta: transferPreviewSpecs.fromDelta < 0 ? 'negative' : 'none',
+    accountsOverride: financialAccounts,
+    activitiesOverride: activities,
+  });
+
+  const isInsufficientSourceBalance =
+    !submitting &&
+    parsedAdminAmount > 0 &&
+    ((adminType === 'expense' && !expenseBalanceCheck.sufficient) ||
+      (adminType === 'transfer' && !transferBalanceCheck.sufficient));
 
   const isAdminIuranRt = adminType === 'income' && adminCategory === 'iuran_rt';
   const selectedAdminResident = React.useMemo(
@@ -1280,7 +1392,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     }
   };
 
-  const openTransferModal = (defaultFrom: TransferAccountId = 'keu_rt') => {
+  const openTransferModal = (
+    defaultFrom: TransferEndpointId = 'keu_rt_bank',
+    preferredTo?: TransferEndpointId
+  ) => {
     setFormError(null);
     setFormSuccess(null);
     if (isScopedCoordinator && assignedCoordinatorAccount) {
@@ -1288,12 +1403,25 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       setTransferTo('keu_rt');
       setAdminMethod(assignedCoordinatorAccount);
     } else {
-      const validFrom = accountSummaries.allById[defaultFrom] ? defaultFrom : 'keu_rt';
-      const defaultTo =
-        allTransferAccountIds.find((id) => id !== validFrom) || 'pinjaman';
+      const mappedFrom: TransferEndpointId =
+        defaultFrom === 'keu_rt' ? 'keu_rt_bank' : defaultFrom;
+      const validFrom: TransferEndpointId = allTransferEndpointIds.includes(mappedFrom)
+        ? mappedFrom
+        : allTransferEndpointIds[0] || 'keu_rt_bank';
+      const mappedTo: TransferEndpointId | undefined =
+        preferredTo === 'keu_rt' ? 'keu_rt_bank' : preferredTo;
+      const defaultTo: TransferEndpointId =
+        mappedTo && mappedTo !== validFrom && allTransferEndpointIds.includes(mappedTo)
+          ? mappedTo
+          : allTransferEndpointIds.find((id) => id !== validFrom) || 'keu_rt_tunai';
       setTransferFrom(validFrom);
       setTransferTo(defaultTo);
-      setAdminMethod(validFrom);
+      if (defaultTo === 'keu_rt_bank') {
+        setTransferPaymentMethod('transfer');
+      } else if (defaultTo === 'keu_rt_tunai') {
+        setTransferPaymentMethod('tunai');
+      }
+      setAdminMethod(parseTransferEndpoint(validFrom).accountId);
     }
     setAdminType('transfer');
     setAccountManuallyEdited(true);
@@ -1315,9 +1443,11 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
 
   const isActivityCategoryTransaction = (tx: KasTransaction): boolean => {
     if (
+      tx.type !== 'income' ||
       tx.status !== 'approved' ||
       isInternalTransferCategory(tx.category) ||
-      tx.category === 'saldo_awal'
+      tx.category === 'saldo_awal' ||
+      normalizeTransferAccount(tx.paymentMethod) !== 'keu_rt'
     ) {
       return false;
     }
@@ -1340,23 +1470,24 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   ) => {
     setFormError(null);
     setFormSuccess(null);
-    const defaultFrom: TransferAccountId = accountSummaries.allById['keu_rt']
-      ? 'keu_rt'
-      : allTransferAccountIds[0] || 'keu_rt';
-    const preferredTo: TransferAccountId =
+    const txChannel = getTransactionPaymentChannel(tx);
+    const defaultFrom: TransferEndpointId = accountSummaries.allById['keu_rt']
+      ? txChannel === 'transfer'
+        ? 'keu_rt_bank'
+        : 'keu_rt_tunai'
+      : allTransferEndpointIds[0] || 'keu_rt_bank';
+    const preferredTo: TransferEndpointId =
       matchedActivity &&
       accountSummaries.allById[matchedActivity.accountId] &&
       matchedActivity.accountId !== defaultFrom
         ? matchedActivity.accountId
         : accountSummaries.coordinatorAccounts.find((c) => c.meta.id !== defaultFrom)?.meta.id ||
-          allTransferAccountIds.find((id) => id !== defaultFrom) ||
+          allTransferEndpointIds.find((id) => id !== defaultFrom) ||
           'pinjaman';
     setTransferFrom(defaultFrom);
     setTransferTo(preferredTo);
-    setTransferPaymentMethod(
-      tx.paymentMethod === 'transfer' || tx.paymentMethod === 'bank' ? 'transfer' : 'tunai'
-    );
-    setAdminMethod(defaultFrom);
+    setTransferPaymentMethod(txChannel);
+    setAdminMethod(parseTransferEndpoint(defaultFrom).accountId);
     setAdminAmount(tx.amount > 0 ? formatNominalInput(tx.amount) : '');
     setAdminMonth(tx.billingMonth || currentMonth);
     setAdminNotes(
@@ -1669,23 +1800,41 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const filteredTransactions = baseTransactions.filter((tx) => {
     if (!isPengurus && !isTransactionForResident(tx, profile)) return false;
-    if (filterTab === 'income' && tx.type !== 'income') return false;
+    if (filterTab === 'income' && (tx.category === 'pindah_buku' || tx.type !== 'income')) {
+      return false;
+    }
     if (filterTab === 'pending' && tx.status !== 'pending') return false;
     if (filterTab === 'kurang_bayar' && !isMonthStillUnderpaid(tx)) {
       return false;
     }
     if (filterTab === 'mine' && !isTransactionForResident(tx, profile)) return false;
-    if (filterTab === 'expense' && tx.type !== 'expense') return false;
-    if (filterAccount !== 'all' && normalizeTransferAccount(tx.paymentMethod) !== filterAccount) {
+    if (filterTab === 'expense' && (tx.category === 'pindah_buku' || tx.type !== 'expense')) {
       return false;
+    }
+    if (filterAccount !== 'all') {
+      const matchesPrimary = normalizeTransferAccount(tx.paymentMethod) === filterAccount;
+      const matchesTransferFrom = Boolean(
+        tx.transferFromAccount && normalizeTransferAccount(tx.transferFromAccount) === filterAccount
+      );
+      const matchesTransferTo = Boolean(
+        tx.transferToAccount && normalizeTransferAccount(tx.transferToAccount) === filterAccount
+      );
+      if (!matchesPrimary && !matchesTransferFrom && !matchesTransferTo) {
+        return false;
+      }
     }
 
     if (normalizedSearch) {
-      const flowText = tx.type === 'income' ? 'penerimaan pemasukan masuk' : 'pengeluaran keluar';
+      const flowText =
+        tx.category === 'pindah_buku'
+          ? 'pindah buku transfer'
+          : tx.type === 'income'
+          ? 'penerimaan pemasukan masuk'
+          : 'pengeluaran keluar';
       const revText = `${isTransactionResubmitted(tx) ? 'pembaruan' : ''} ${
         tx.status === 'cancelled' ? 'batal dibatalkan' : ''
       }`;
-      const hay = `${getTransactionDisplayTitle(tx)} ${tx.title} ${tx.residentName} ${tx.houseBlock} ${getCategoryLabel(tx.category)} ${getPaymentMethodLabel(tx.paymentMethod)} ${getTransactionPaymentMethodLabel(tx)} ${tx.notes || ''} ${flowText} ${revText}`.toLowerCase();
+      const hay = `${getTransactionDisplayTitle(tx)} ${tx.title} ${tx.residentName} ${tx.houseBlock} ${getCategoryLabel(tx.category)} ${getPaymentMethodLabel(tx.paymentMethod)} ${getTransactionMethodDisplayLabel(tx)} ${getTransactionPaymentMethodLabel(tx)} ${tx.notes || ''} ${flowText} ${revText}`.toLowerCase();
       return hay.includes(normalizedSearch);
     }
     return true;
@@ -1883,19 +2032,32 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
 
   const handleAdminEntrySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (adminSubmitLockRef.current || submitting) return;
     setFormError(null);
     setFormSuccess(null);
     const numAmount = parseNominalInput(adminAmount);
 
     if (adminType === 'transfer') {
-      const resolvedFromAccount: TransferAccountId =
+      const resolvedFromEndpoint: TransferEndpointId =
         isScopedCoordinator && assignedCoordinatorAccount
           ? assignedCoordinatorAccount
           : transferFrom;
-      const resolvedToAccount: TransferAccountId =
+      const resolvedToEndpoint: TransferEndpointId =
         isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : transferTo;
+      const fromParsed = parseTransferEndpoint(resolvedFromEndpoint);
+      const toParsed = parseTransferEndpoint(resolvedToEndpoint);
+      const resolvedFromAccount: TransferAccountId = fromParsed.accountId;
+      const resolvedToAccount: TransferAccountId = toParsed.accountId;
+      const resolvedFromChannel: 'tunai' | 'transfer' =
+        fromParsed.fixedChannel ?? transferPaymentMethod;
+      const resolvedToChannel: 'tunai' | 'transfer' =
+        toParsed.fixedChannel ?? resolvedFromChannel;
+      const isSameAccountChannelTransfer =
+        resolvedFromAccount === 'keu_rt' &&
+        resolvedToAccount === 'keu_rt' &&
+        resolvedFromChannel !== resolvedToChannel;
 
-      if (resolvedFromAccount === resolvedToAccount) {
+      if (resolvedFromAccount === resolvedToAccount && !isSameAccountChannelTransfer) {
         setFormError('Akun asal dan akun tujuan pindah buku tidak boleh sama.');
         adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
         return;
@@ -1906,30 +2068,64 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         return;
       }
 
-      const methodTag = `Metode: ${transferPaymentMethod === 'transfer' ? 'Transfer' : 'Tunai'}`;
-      const trimmedNotes = adminNotes.trim();
-      const combinedNotes = trimmedNotes ? `${trimmedNotes} (${methodTag})` : methodTag;
+      const submitTransferSpecs = getTransferLegSpecs(
+        resolvedFromAccount,
+        resolvedToAccount,
+        numAmount,
+        {
+          fromChannel: resolvedFromAccount === 'keu_rt' ? resolvedFromChannel : undefined,
+          toChannel: resolvedToAccount === 'keu_rt' ? resolvedToChannel : undefined,
+        }
+      );
+      const submitTransferCheck = validateSourceAccountBalance({
+        transactions,
+        sourceAccountId: resolvedFromAccount,
+        channel: resolvedFromChannel,
+        amount: numAmount,
+        enforceForDelta: submitTransferSpecs.fromDelta < 0 ? 'negative' : 'none',
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!submitTransferCheck.sufficient) {
+        setFormError(
+          submitTransferCheck.errorMessage ||
+            'Saldo akun sumber tidak mencukupi untuk melakukan pindah buku.'
+        );
+        adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
 
+      const trimmedNotes = adminNotes.trim();
+
+      adminSubmitLockRef.current = true;
       setSubmitting(true);
       try {
         await onAdminTransferAccounts({
           fromAccount: resolvedFromAccount,
           toAccount: resolvedToAccount,
+          fromChannel: resolvedFromChannel,
+          toChannel: resolvedToChannel,
           amount: numAmount,
           billingMonth: adminMonth,
           title: adminTitle.trim(),
-          notes: combinedNotes,
+          notes: trimmedNotes,
         });
-        const sourceDisplayLabel = getPaymentMethodLabel(resolvedFromAccount);
-        const targetDisplayLabel = getPaymentMethodLabel(resolvedToAccount);
+        const sourceDisplayLabel =
+          resolvedFromAccount === 'keu_rt'
+            ? resolvedFromChannel === 'transfer'
+              ? 'Keu. RT (Bank)'
+              : 'Keu. RT (Tunai)'
+            : getPaymentMethodLabel(resolvedFromAccount);
+        const targetDisplayLabel =
+          resolvedToAccount === 'keu_rt'
+            ? resolvedToChannel === 'transfer'
+              ? 'Keu. RT (Bank)'
+              : 'Keu. RT (Tunai)'
+            : getPaymentMethodLabel(resolvedToAccount);
         setFormSuccess(
-          transferPreviewSpecs.toType === 'income'
-            ? `Pindah buku ${sourceDisplayLabel} → ${targetDisplayLabel} sebesar ${formatRupiah(
-                numAmount
-              )} berhasil dicatat sebagai Penerimaan di akun ${targetDisplayLabel}.`
-            : `Pindah buku ${sourceDisplayLabel} → ${targetDisplayLabel} sebesar ${formatRupiah(
-                numAmount
-              )} berhasil dicatat.`
+          `Pindah buku ${sourceDisplayLabel} → ${targetDisplayLabel} sebesar ${formatRupiah(
+            numAmount
+          )} berhasil dicatat.`
         );
         setAdminTitle('');
         setAdminAmount('');
@@ -1940,6 +2136,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         setFormError(err instanceof Error ? err.message : 'Gagal memproses pindah buku.');
         adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       } finally {
+        adminSubmitLockRef.current = false;
         setSubmitting(false);
       }
       return;
@@ -2117,20 +2314,59 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         ? getResidentFamilyStatusForMonth(effectiveAdminResident, adminMonth, transactions)
         : undefined;
       const isCoordinatorExpense = isScopedCoordinator && Boolean(assignedCoordinatorAccount);
-      const normalizedNonTransferMethod: PaymentMethod =
-        adminMethod === 'transfer' ? 'tunai' : adminMethod;
-      const effectiveSubmitMethod: PaymentMethod =
-        isCoordinatorExpense && assignedCoordinatorAccount
-          ? assignedCoordinatorAccount
-          : normalizedNonTransferMethod;
-      const channelTag =
-        normalizedNonTransferMethod === 'bank' ? 'Via Rekening Bank' : 'Via Tunai';
       const trimmedAdminNotes = adminNotes.trim();
-      const effectiveSubmitNotes = isCoordinatorExpense
-        ? trimmedAdminNotes
-          ? `${trimmedAdminNotes} (${channelTag})`
-          : channelTag
-        : trimmedAdminNotes;
+      let effectiveSubmitMethod: PaymentMethod;
+      let effectiveSubmitNotes: string;
+
+      if (adminType === 'expense') {
+        const resolvedExpenseAccount: TransferAccountId =
+          isCoordinatorExpense && assignedCoordinatorAccount
+            ? assignedCoordinatorAccount
+            : expenseSourceAccount;
+        const submitExpenseCheck = validateSourceAccountBalance({
+          transactions,
+          sourceAccountId: resolvedExpenseAccount,
+          channel: expensePaymentMethod,
+          amount: numAmount,
+          accountsOverride: financialAccounts,
+          activitiesOverride: activities,
+        });
+        if (!submitExpenseCheck.sufficient) {
+          setFormError(
+            submitExpenseCheck.errorMessage ||
+              'Saldo akun sumber tidak mencukupi untuk melakukan transaksi pengeluaran.'
+          );
+          adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          setSubmitting(false);
+          return;
+        }
+        const expenseMethodTag = `Metode: ${
+          expensePaymentMethod === 'transfer' ? 'Transfer' : 'Tunai'
+        }`;
+        if (resolvedExpenseAccount === 'keu_rt') {
+          effectiveSubmitMethod = expensePaymentMethod === 'transfer' ? 'transfer' : 'tunai';
+          effectiveSubmitNotes = trimmedAdminNotes;
+        } else {
+          effectiveSubmitMethod = resolvedExpenseAccount;
+          effectiveSubmitNotes = trimmedAdminNotes
+            ? `${trimmedAdminNotes} (${expenseMethodTag})`
+            : expenseMethodTag;
+        }
+      } else {
+        const normalizedNonTransferMethod: PaymentMethod =
+          adminMethod === 'transfer' ? 'tunai' : adminMethod;
+        effectiveSubmitMethod =
+          isCoordinatorExpense && assignedCoordinatorAccount
+            ? assignedCoordinatorAccount
+            : normalizedNonTransferMethod;
+        const channelTag =
+          normalizedNonTransferMethod === 'bank' ? 'Via Rekening Bank' : 'Via Tunai';
+        effectiveSubmitNotes = isCoordinatorExpense
+          ? trimmedAdminNotes
+            ? `${trimmedAdminNotes} (${channelTag})`
+            : channelTag
+          : trimmedAdminNotes;
+      }
       await onAdminCreateTransaction({
         type: adminType,
         category: effectiveCategory,
@@ -2468,9 +2704,14 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                 Kas RT: {formatRupiah(accountSummaries.liquidCashTotal)}
               </span>
               {accountSummaries.totalReceivable !== 0 && (
-                <span className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 font-semibold text-sky-800 dark:text-sky-300 font-mono-num tabular-nums">
-                  Pinjaman: {formatRupiah(accountSummaries.totalReceivable)}
-                </span>
+                <>
+                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 font-semibold text-sky-800 dark:text-sky-300 font-mono-num tabular-nums">
+                    Pinjaman: {formatRupiah(accountSummaries.totalReceivable)}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 font-bold text-teal-800 dark:text-teal-300 font-mono-num tabular-nums">
+                    Total Aset RT: {formatRupiah(accountSummaries.totalAssets)}
+                  </span>
+                </>
               )}
               {accountSummaries.totalLiability !== 0 && (
                 <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 font-semibold text-amber-800 dark:text-amber-300 font-mono-num tabular-nums">
@@ -2556,42 +2797,93 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     </div>
 
                     <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800 text-[10px] leading-tight">
-                      <div className="min-w-0">
-                        <p className="text-slate-500 dark:text-slate-400 truncate">
-                          {acc.meta.incomeLabel}
-                        </p>
-                        <p className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
-                          +{formatRupiah(acc.income)}
-                        </p>
-                      </div>
-                      <div className="min-w-0 text-right">
-                        <p className="text-slate-500 dark:text-slate-400 truncate">
-                          {acc.meta.expenseLabel}
-                        </p>
-                        <p className="font-mono-num font-bold text-red-600 dark:text-red-400 tabular-nums truncate">
-                          -{formatRupiah(acc.expense)}
-                        </p>
-                      </div>
+                      {isReceivable ? (
+                        <>
+                          <div className="min-w-0">
+                            <p className="text-slate-500 dark:text-slate-400 truncate">
+                              {acc.meta.expenseLabel}
+                            </p>
+                            <p className="font-mono-num font-bold text-sky-700 dark:text-sky-400 tabular-nums truncate">
+                              {formatRupiah(acc.expense)}
+                            </p>
+                          </div>
+                          <div className="min-w-0 text-right">
+                            <p className="text-slate-500 dark:text-slate-400 truncate">
+                              {acc.meta.incomeLabel}
+                            </p>
+                            <p className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+                              {formatRupiah(acc.income)}
+                            </p>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="min-w-0">
+                            <p className="text-slate-500 dark:text-slate-400 truncate">
+                              {acc.meta.incomeLabel}
+                            </p>
+                            <p className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums truncate">
+                              +{formatRupiah(acc.income)}
+                            </p>
+                          </div>
+                          <div className="min-w-0 text-right">
+                            <p className="text-slate-500 dark:text-slate-400 truncate">
+                              {acc.meta.expenseLabel}
+                            </p>
+                            <p className="font-mono-num font-bold text-red-600 dark:text-red-400 tabular-nums truncate">
+                              -{formatRupiah(acc.expense)}
+                            </p>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </button>
 
-                  {canEditOpeningBalance && (
-                    <div className="pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => openOpeningBalanceModal(acc.meta.id)}
-                        title={
-                          acc.openingBalance > 0
-                            ? `Saldo awal saat ini: ${formatRupiah(acc.openingBalance)}`
-                            : `Masukkan saldo awal ${acc.meta.label}`
-                        }
-                        className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 active:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <Pencil className="w-3 h-3 shrink-0" />
-                        <span>Edit Saldo Awal</span>
-                      </button>
+                  {(isReceivable && canRecordIncomeOrVerify) || canEditOpeningBalance ? (
+                    <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
+                      {isReceivable && canRecordIncomeOrVerify && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openTransferModal('keu_rt_bank', acc.meta.id)}
+                            title={`Salurkan pinjaman dari Keu. RT ke ${acc.meta.label}`}
+                            className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 hover:bg-sky-600 hover:border-sky-600 hover:text-white dark:hover:bg-sky-600 dark:hover:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
+                          >
+                            <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                            <span>Pinjamkan</span>
+                          </button>
+                          {acc.balance > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openTransferModal(acc.meta.id, 'keu_rt_bank')}
+                              title={`Catat pengembalian / pelunasan dari ${acc.meta.label} ke Keu. RT`}
+                              className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-700 hover:border-emerald-700 hover:text-white dark:hover:bg-emerald-700 dark:hover:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
+                            >
+                              <ArrowDownLeft className="w-3 h-3 shrink-0" />
+                              <span>Pelunasan</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {canEditOpeningBalance && (
+                        <button
+                          type="button"
+                          onClick={() => openOpeningBalanceModal(acc.meta.id)}
+                          title={
+                            acc.openingBalance > 0
+                              ? `Saldo awal saat ini: ${formatRupiah(acc.openingBalance)}`
+                              : `Masukkan saldo awal ${acc.meta.label}`
+                          }
+                          className={`${
+                            isReceivable && canRecordIncomeOrVerify ? 'w-full' : 'w-full'
+                          } min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 active:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap`}
+                        >
+                          <Pencil className="w-3 h-3 shrink-0" />
+                          <span>Edit Saldo Awal</span>
+                        </button>
+                      )}
                     </div>
-                  )}
+                  ) : null}
                 </div>
               );
             })}
@@ -3681,13 +3973,29 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                         setTransferTo('keu_rt');
                       } else {
                         const activeAcc = normalizeTransferAccount(adminMethod);
-                        const validFrom = accountSummaries.allById[activeAcc]
-                          ? activeAcc
-                          : 'keu_rt';
+                        const preferredFrom: TransferEndpointId =
+                          activeAcc === 'keu_rt'
+                            ? adminMethod === 'tunai'
+                              ? 'keu_rt_tunai'
+                              : 'keu_rt_bank'
+                            : activeAcc;
+                        const validFrom: TransferEndpointId = allTransferEndpointIds.includes(
+                          preferredFrom
+                        )
+                          ? preferredFrom
+                          : allTransferEndpointIds[0] || 'keu_rt_bank';
                         setTransferFrom(validFrom);
-                        if (transferTo === validFrom || !accountSummaries.allById[transferTo]) {
-                          const fallbackTo =
-                            allTransferAccountIds.find((id) => id !== validFrom) || 'pinjaman';
+                        if (
+                          transferTo === validFrom ||
+                          !allTransferEndpointIds.includes(transferTo)
+                        ) {
+                          const fallbackTo: TransferEndpointId =
+                            validFrom === 'keu_rt_bank'
+                              ? 'keu_rt_tunai'
+                              : validFrom === 'keu_rt_tunai'
+                              ? 'keu_rt_bank'
+                              : allTransferEndpointIds.find((id) => id !== validFrom) ||
+                                'keu_rt_tunai';
                           setTransferTo(fallbackTo);
                         }
                       }
@@ -4433,22 +4741,48 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             value={transferFrom}
                             ariaLabel="Dari Akun"
                             onChange={(val) => {
-                              const nextFrom = val as TransferAccountId;
+                              const nextFrom = val as TransferEndpointId;
+                              setFormError(null);
                               setTransferFrom(nextFrom);
-                              setAdminMethod(nextFrom);
+                              setAdminMethod(parseTransferEndpoint(nextFrom).accountId);
                               if (nextFrom === transferTo) {
-                                const fallbackTo =
-                                  allTransferAccountIds.find((id) => id !== nextFrom) || 'pinjaman';
+                                const fallbackTo: TransferEndpointId =
+                                  nextFrom === 'keu_rt_bank'
+                                    ? 'keu_rt_tunai'
+                                    : nextFrom === 'keu_rt_tunai'
+                                    ? 'keu_rt_bank'
+                                    : allTransferEndpointIds.find((id) => id !== nextFrom) ||
+                                      'keu_rt_tunai';
                                 setTransferTo(fallbackTo);
                               }
                             }}
                             groups={[
                               {
                                 label: 'AKUN KEUANGAN',
-                                options: accountSummaries.accounts.map((acc) => ({
-                                  value: acc.meta.id,
-                                  label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
-                                })),
+                                options: [
+                                  ...(accountSummaries.byId['keu_rt']
+                                    ? [
+                                        {
+                                          value: 'keu_rt_bank',
+                                          label: `Keu. RT · Bank (${formatRupiah(
+                                            keuRtBreakdown.transferBalance
+                                          )})`,
+                                        },
+                                        {
+                                          value: 'keu_rt_tunai',
+                                          label: `Keu. RT · Tunai (${formatRupiah(
+                                            keuRtBreakdown.tunaiBalance
+                                          )})`,
+                                        },
+                                      ]
+                                    : []),
+                                  ...accountSummaries.accounts
+                                    .filter((acc) => acc.meta.id !== 'keu_rt')
+                                    .map((acc) => ({
+                                      value: acc.meta.id,
+                                      label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                                    })),
+                                ],
                               },
                               ...(accountSummaries.coordinatorAccounts.length > 0
                                 ? [
@@ -4474,9 +4808,11 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           onClick={() => {
                             if (isScopedCoordinator && assignedCoordinatorAccount) return;
                             const prevFrom = transferFrom;
-                            setTransferFrom(transferTo);
+                            const nextFrom = transferTo;
+                            setFormError(null);
+                            setTransferFrom(nextFrom);
                             setTransferTo(prevFrom);
-                            setAdminMethod(transferTo);
+                            setAdminMethod(parseTransferEndpoint(nextFrom).accountId);
                           }}
                           title={
                             isScopedCoordinator
@@ -4509,23 +4845,56 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             value={transferTo}
                             ariaLabel="Ke Akun"
                             onChange={(val) => {
-                              const nextTo = val as TransferAccountId;
+                              const nextTo = val as TransferEndpointId;
+                              setFormError(null);
                               setTransferTo(nextTo);
+                              if (nextTo === 'keu_rt_bank') {
+                                setTransferPaymentMethod('transfer');
+                              } else if (nextTo === 'keu_rt_tunai') {
+                                setTransferPaymentMethod('tunai');
+                              }
                               if (nextTo === transferFrom) {
-                                const fallbackFrom =
-                                  allTransferAccountIds.find((id) => id !== nextTo) || 'keu_rt';
+                                const fallbackFrom: TransferEndpointId =
+                                  nextTo === 'keu_rt_bank'
+                                    ? 'keu_rt_tunai'
+                                    : nextTo === 'keu_rt_tunai'
+                                    ? 'keu_rt_bank'
+                                    : allTransferEndpointIds.find((id) => id !== nextTo) ||
+                                      'keu_rt_bank';
                                 setTransferFrom(fallbackFrom);
-                                setAdminMethod(fallbackFrom);
+                                setAdminMethod(parseTransferEndpoint(fallbackFrom).accountId);
                               }
                             }}
                             groups={[
                               {
                                 label: 'AKUN KEUANGAN',
-                                options: accountSummaries.accounts.map((acc) => ({
-                                  value: acc.meta.id,
-                                  label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
-                                  disabled: acc.meta.id === transferFrom,
-                                })),
+                                options: [
+                                  ...(accountSummaries.byId['keu_rt']
+                                    ? [
+                                        {
+                                          value: 'keu_rt_bank',
+                                          label: `Keu. RT · Bank (${formatRupiah(
+                                            keuRtBreakdown.transferBalance
+                                          )})`,
+                                          disabled: transferFrom === 'keu_rt_bank',
+                                        },
+                                        {
+                                          value: 'keu_rt_tunai',
+                                          label: `Keu. RT · Tunai (${formatRupiah(
+                                            keuRtBreakdown.tunaiBalance
+                                          )})`,
+                                          disabled: transferFrom === 'keu_rt_tunai',
+                                        },
+                                      ]
+                                    : []),
+                                  ...accountSummaries.accounts
+                                    .filter((acc) => acc.meta.id !== 'keu_rt')
+                                    .map((acc) => ({
+                                      value: acc.meta.id,
+                                      label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                                      disabled: acc.meta.id === transferFrom,
+                                    })),
+                                ],
                               },
                               ...(accountSummaries.coordinatorAccounts.length > 0
                                 ? [
@@ -4546,21 +4915,88 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="min-w-0">
-                      <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                        Metode Pembayaran
-                      </label>
-                      <DownwardSelect
-                        value={transferPaymentMethod}
-                        ariaLabel="Metode Pembayaran"
-                        onChange={(val) => setTransferPaymentMethod(val as 'transfer' | 'tunai')}
-                        options={[
-                          { value: 'transfer', label: 'Transfer' },
-                          { value: 'tunai', label: 'Tunai' },
-                        ]}
-                        className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                      />
-                    </div>
+                    {(() => {
+                      const isRepaymentToFixedKeuRt =
+                        accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
+                          'receivable' && transferToParsed.fixedChannel !== null;
+                      return (
+                        <div className="min-w-0">
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            {isKeuRtInternalChannelTransfer
+                              ? 'Alur Pindah Buku Keu. RT'
+                              : isRepaymentToFixedKeuRt
+                              ? 'Metode Penerimaan Pelunasan (Sesuai Tujuan)'
+                              : transferFromParsed.fixedChannel !== null
+                              ? 'Metode Pembayaran (Sesuai Sumber)'
+                              : 'Metode Pembayaran'}
+                          </label>
+                          {isKeuRtInternalChannelTransfer ? (
+                            <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                {effectiveTransferFromChannel === 'transfer'
+                                  ? 'Tarik Tunai · Keu. RT Bank → Keu. RT Tunai'
+                                  : 'Setor Tunai · Keu. RT Tunai → Keu. RT Bank'}
+                              </span>
+                              <span className="font-mono-num text-xs text-blue-700 dark:text-blue-300">
+                                Saldo Sumber:{' '}
+                                {formatRupiah(transferBalanceCheck.availableMethodBalance)}
+                              </span>
+                            </div>
+                          ) : isRepaymentToFixedKeuRt ? (
+                            <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                {effectiveTransferToChannel === 'transfer'
+                                  ? 'Transfer · Masuk ke Rekening Bank Keu. RT'
+                                  : 'Tunai · Masuk ke Kas Tunai Keu. RT'}
+                              </span>
+                              <span className="font-mono-num text-xs text-emerald-700 dark:text-emerald-300">
+                                Sisa Piutang:{' '}
+                                {formatRupiah(
+                                  accountSummaries.allById[effectiveTransferFromAccount]?.balance ||
+                                    0
+                                )}
+                              </span>
+                            </div>
+                          ) : transferFromParsed.fixedChannel !== null ? (
+                            <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 text-slate-800 dark:text-slate-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                {effectiveTransferFromChannel === 'transfer'
+                                  ? 'Transfer (Rekening Bank Keu. RT)'
+                                  : 'Tunai (Kas Tunai Keu. RT)'}
+                              </span>
+                              <span className="font-mono-num text-xs text-slate-600 dark:text-slate-300">
+                                Saldo:{' '}
+                                {formatRupiah(transferBalanceCheck.availableMethodBalance)}
+                              </span>
+                            </div>
+                          ) : (
+                            <DownwardSelect
+                              value={transferPaymentMethod}
+                              ariaLabel="Metode Pembayaran"
+                              onChange={(val) => {
+                                setFormError(null);
+                                setTransferPaymentMethod(val as 'transfer' | 'tunai');
+                              }}
+                              options={[
+                                {
+                                  value: 'transfer',
+                                  label: transferBalanceCheck.perMethodEnforced
+                                    ? `Transfer (Saldo: ${formatRupiah(transferSourceBreakdown.transferBalance)})`
+                                    : 'Transfer',
+                                },
+                                {
+                                  value: 'tunai',
+                                  label: transferBalanceCheck.perMethodEnforced
+                                    ? `Tunai (Saldo: ${formatRupiah(transferSourceBreakdown.tunaiBalance)})`
+                                    : 'Tunai',
+                                },
+                              ]}
+                              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                            />
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                       <div>
@@ -4598,64 +5034,225 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                       const toSummary = accountSummaries.allById[effectiveTransferToAccount];
                       const fromBalance = fromSummary?.balance || 0;
                       const fromBalanceLabel = fromSummary?.meta.balanceLabel || 'Saldo';
-                      const fromAccountTitle = getPaymentMethodLabel(effectiveTransferFromAccount);
+                      const fromAccountTitle =
+                        effectiveTransferFromEndpoint === 'keu_rt_bank'
+                          ? 'Keu. RT · Bank'
+                          : effectiveTransferFromEndpoint === 'keu_rt_tunai'
+                          ? 'Keu. RT · Tunai'
+                          : getPaymentMethodLabel(effectiveTransferFromAccount);
                       const toBalance = toSummary?.balance || 0;
                       const toBalanceLabel = toSummary?.meta.balanceLabel || 'Saldo';
-                      const toAccountTitle = getPaymentMethodLabel(effectiveTransferToAccount);
+                      const toAccountTitle =
+                        effectiveTransferToEndpoint === 'keu_rt_bank'
+                          ? 'Keu. RT · Bank'
+                          : effectiveTransferToEndpoint === 'keu_rt_tunai'
+                          ? 'Keu. RT · Tunai'
+                          : getPaymentMethodLabel(effectiveTransferToAccount);
+
+                      const fromMethodBalance = transferBalanceCheck.availableMethodBalance;
+                      const fromMethodLabel =
+                        effectiveTransferFromEndpoint === 'keu_rt_bank'
+                          ? 'Bank'
+                          : effectiveTransferFromEndpoint === 'keu_rt_tunai'
+                          ? 'Tunai'
+                          : transferBalanceCheck.channelLabel;
+                      const toMethodBalance =
+                        effectiveTransferToChannel === 'transfer'
+                          ? transferDestBreakdown.transferBalance
+                          : transferDestBreakdown.tunaiBalance;
+                      const toMethodLabel =
+                        effectiveTransferToEndpoint === 'keu_rt_bank'
+                          ? 'Bank'
+                          : effectiveTransferToEndpoint === 'keu_rt_tunai'
+                          ? 'Tunai'
+                          : effectiveTransferToChannel === 'transfer'
+                          ? 'Transfer'
+                          : 'Tunai';
+                      const showTransferDeltaPreview = !submitting && parsedAdminAmount > 0;
+                      const transferNotEnough =
+                        showTransferDeltaPreview && !transferBalanceCheck.sufficient;
 
                       return (
-                        <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2 text-xs">
+                        <div
+                          className={`rounded-xl border p-3.5 space-y-2 text-xs ${
+                            transferNotEnough
+                              ? 'bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                              : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800'
+                          }`}
+                        >
                           <p className="font-bold text-slate-800 dark:text-slate-200">
                             Pratinjau Dampak Saldo Akun
                           </p>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
+                            <div
+                              className={`rounded-lg bg-white dark:bg-slate-900 border p-2.5 ${
+                                transferNotEnough
+                                  ? 'border-red-300 dark:border-red-800'
+                                  : 'border-slate-200 dark:border-slate-800'
+                              }`}
+                            >
                               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                {fromAccountTitle} · {fromBalanceLabel}
+                                {fromAccountTitle} ·{' '}
+                                {isKeuRtInternalChannelTransfer
+                                  ? `Saldo ${fromMethodLabel}`
+                                  : fromBalanceLabel}
                               </p>
-                              <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                                {formatRupiah(fromBalance)}
-                                {parsedAdminAmount > 0 && (
-                                  <span
-                                    className={
-                                      transferPreviewSpecs.fromDelta >= 0
-                                        ? ' text-emerald-700 dark:text-emerald-400'
-                                        : ' text-rose-600 dark:text-rose-400'
-                                    }
-                                  >
-                                    {' '}→{' '}
-                                    {formatRupiah(fromBalance + transferPreviewSpecs.fromDelta)}
-                                  </span>
-                                )}
-                              </p>
+                              {isKeuRtInternalChannelTransfer ? (
+                                <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                  {formatRupiah(fromMethodBalance)}
+                                  {showTransferDeltaPreview && (
+                                    <span
+                                      className={
+                                        transferNotEnough
+                                          ? ' text-red-600 dark:text-red-400'
+                                          : ' text-rose-600 dark:text-rose-400'
+                                      }
+                                    >
+                                      {' '}→ {formatRupiah(fromMethodBalance - parsedAdminAmount)}
+                                    </span>
+                                  )}
+                                </p>
+                              ) : (
+                                <>
+                                  <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {formatRupiah(fromBalance)}
+                                    {showTransferDeltaPreview && (
+                                      <span
+                                        className={
+                                          transferNotEnough
+                                            ? ' text-red-600 dark:text-red-400'
+                                            : transferPreviewSpecs.fromDelta >= 0
+                                            ? ' text-emerald-700 dark:text-emerald-400'
+                                            : ' text-rose-600 dark:text-rose-400'
+                                        }
+                                      >
+                                        {' '}→{' '}
+                                        {formatRupiah(fromBalance + transferPreviewSpecs.fromDelta)}
+                                      </span>
+                                    )}
+                                  </p>
+                                  {transferBalanceCheck.perMethodEnforced && (
+                                    <p className="mt-1 text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                                      Saldo {fromMethodLabel}:{' '}
+                                      <span className="font-bold">
+                                        {formatRupiah(fromMethodBalance)}
+                                      </span>
+                                      {showTransferDeltaPreview && (
+                                        <span
+                                          className={
+                                            transferNotEnough
+                                              ? ' font-bold text-red-600 dark:text-red-400'
+                                              : ' font-bold text-rose-600 dark:text-rose-400'
+                                          }
+                                        >
+                                          {' '}→ {formatRupiah(fromMethodBalance - parsedAdminAmount)}
+                                        </span>
+                                      )}
+                                    </p>
+                                  )}
+                                </>
+                              )}
                             </div>
                             <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
                               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                {toAccountTitle} · {toBalanceLabel}
+                                {toAccountTitle} ·{' '}
+                                {isKeuRtInternalChannelTransfer
+                                  ? `Saldo ${toMethodLabel}`
+                                  : toBalanceLabel}
                               </p>
-                              <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                                {formatRupiah(toBalance)}
-                                {parsedAdminAmount > 0 && (
-                                  <span
-                                    className={
-                                      transferPreviewSpecs.toDelta >= 0
-                                        ? ' text-emerald-700 dark:text-emerald-400'
-                                        : ' text-rose-600 dark:text-rose-400'
-                                    }
-                                  >
-                                    {' '}→{' '}
-                                    {formatRupiah(toBalance + transferPreviewSpecs.toDelta)}
-                                  </span>
-                                )}
-                              </p>
+                              {isKeuRtInternalChannelTransfer ? (
+                                <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                  {formatRupiah(toMethodBalance)}
+                                  {showTransferDeltaPreview && (
+                                    <span className=" text-emerald-700 dark:text-emerald-400">
+                                      {' '}→ {formatRupiah(toMethodBalance + parsedAdminAmount)}
+                                    </span>
+                                  )}
+                                </p>
+                              ) : (
+                                <>
+                                  <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {formatRupiah(toBalance)}
+                                    {showTransferDeltaPreview && (
+                                      <span
+                                        className={
+                                          transferPreviewSpecs.toDelta >= 0
+                                            ? ' text-emerald-700 dark:text-emerald-400'
+                                            : ' text-rose-600 dark:text-rose-400'
+                                        }
+                                      >
+                                        {' '}→{' '}
+                                        {formatRupiah(toBalance + transferPreviewSpecs.toDelta)}
+                                      </span>
+                                    )}
+                                  </p>
+                                  {(effectiveTransferToEndpoint === 'keu_rt_bank' ||
+                                    effectiveTransferToEndpoint === 'keu_rt_tunai') && (
+                                    <p className="mt-1 text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                                      Saldo {toMethodLabel}:{' '}
+                                      <span className="font-bold">
+                                        {formatRupiah(toMethodBalance)}
+                                      </span>
+                                      {showTransferDeltaPreview && (
+                                        <span className=" font-bold text-emerald-700 dark:text-emerald-400">
+                                          {' '}→ {formatRupiah(toMethodBalance + parsedAdminAmount)}
+                                        </span>
+                                      )}
+                                    </p>
+                                  )}
+                                </>
+                              )}
                             </div>
                           </div>
-                          {transferPreviewSpecs.toType === 'income' && (
-                            <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 leading-snug">
-                              Tercatat sebagai <strong>Penerimaan</strong> di akun{' '}
-                              <strong>{toAccountTitle}</strong> dan keluar dari akun{' '}
-                              <strong>{fromAccountTitle}</strong> pada Riwayat Transaksi.
+                          {transferNotEnough && transferBalanceCheck.errorMessage && (
+                            <div className="rounded-lg bg-red-100/80 dark:bg-red-950/60 border border-red-200 dark:border-red-800 px-3 py-2 text-red-700 dark:text-red-300 font-semibold flex items-start gap-2 leading-snug">
+                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                              <span>
+                                {transferBalanceCheck.errorMessage} Transaksi pindah buku tidak
+                                dapat dilakukan.
+                              </span>
+                            </div>
+                          )}
+                          {!transferNotEnough && isKeuRtInternalChannelTransfer && (
+                            <p className="text-[11px] font-medium text-blue-700 dark:text-blue-300 leading-snug">
+                              Total saldo <strong>Keu. RT</strong> tetap{' '}
+                              <strong className="font-mono-num">
+                                {formatRupiah(keuRtBreakdown.totalBalance)}
+                              </strong>{' '}
+                              (perpindahan internal antara <strong>{fromAccountTitle}</strong> dan{' '}
+                              <strong>{toAccountTitle}</strong>).
                             </p>
+                          )}
+                          {!transferNotEnough && !isKeuRtInternalChannelTransfer && (
+                            <>
+                              {toSummary?.meta.kind === 'receivable' ? (
+                                <p className="text-[11px] font-medium text-sky-800 dark:text-sky-300 leading-snug">
+                                  <strong>Pemberian Pinjaman ke Pihak ke-3 (Aset RT):</strong> Kas{' '}
+                                  <strong>{fromAccountTitle}</strong> berpindah menjadi piutang di
+                                  akun <strong>{toAccountTitle}</strong>, sehingga{' '}
+                                  <strong>
+                                    Total Aset RT tetap {formatRupiah(accountSummaries.totalAssets)}
+                                  </strong>{' '}
+                                  (tidak mengurangi aset sebagai biaya pengeluaran).
+                                </p>
+                              ) : fromSummary?.meta.kind === 'receivable' ? (
+                                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 leading-snug">
+                                  <strong>Pengembalian / Pelunasan Pinjaman:</strong> Sisa piutang{' '}
+                                  <strong>{fromAccountTitle}</strong> berkurang dan dana kembali
+                                  masuk ke <strong>{toAccountTitle}</strong>. Total Aset RT tetap{' '}
+                                  <strong className="font-mono-num">
+                                    {formatRupiah(accountSummaries.totalAssets)}
+                                  </strong>
+                                  .
+                                </p>
+                              ) : (
+                                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 leading-snug">
+                                  Tercatat sebagai <strong>1 transaksi Pindah Buku</strong> dari{' '}
+                                  <strong>{fromAccountTitle}</strong> ke{' '}
+                                  <strong>{toAccountTitle}</strong> pada Riwayat Transaksi.
+                                </p>
+                              )}
+                            </>
                           )}
                         </div>
                       );
@@ -4663,12 +5260,26 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
 
                     <div>
                       <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                        Keterangan Pindah Buku (Opsional)
+                        {accountSummaries.allById[effectiveTransferToAccount]?.meta.kind ===
+                        'receivable'
+                          ? 'Keterangan Pinjaman / Nama Pihak ke-3 (Opsional)'
+                          : accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
+                            'receivable'
+                          ? 'Keterangan Pengembalian Pinjaman (Opsional)'
+                          : 'Keterangan Pindah Buku (Opsional)'}
                       </label>
                       <input
                         type="text"
                         maxLength={110}
-                        placeholder={transferPreviewSpecs.defaultTitle}
+                        placeholder={
+                          accountSummaries.allById[effectiveTransferToAccount]?.meta.kind ===
+                          'receivable'
+                            ? 'Contoh: Pinjaman ke RW 20 / Nama Pihak ke-3'
+                            : accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
+                              'receivable'
+                            ? 'Contoh: Pelunasan / cicilan ke-1 dari Pihak ke-3'
+                            : transferPreviewSpecs.defaultTitle
+                        }
                         value={adminTitle}
                         onChange={(e) => setAdminTitle(e.target.value)}
                         className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
@@ -4684,7 +5295,12 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                         maxLength={250}
                         value={adminNotes}
                         onChange={(e) => setAdminNotes(e.target.value)}
-                        placeholder="Nomor referensi transfer / keterangan pindah buku"
+                        placeholder={
+                          accountSummaries.allById[effectiveTransferToAccount]?.meta.kind ===
+                          'receivable'
+                            ? 'Keperluan pinjaman, tenggat pengembalian, atau no. referensi transfer'
+                            : 'Nomor referensi transfer / keterangan pindah buku'
+                        }
                         className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
                       />
                     </div>
@@ -5180,35 +5796,195 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Account Hint */}
-                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+                    {/* Akun Keuangan Sumber (khusus Pengeluaran) */}
+                    {adminType === 'expense' && (
                       <div>
-                        <span className="font-bold text-slate-900 dark:text-slate-100">
-                          {activeAccountMeta.label} · {adminType === 'income' ? activeAccountMeta.incomeLabel : activeAccountMeta.expenseLabel}:
-                        </span>{' '}
-                        {adminType === 'income' ? activeAccountMeta.incomeHint : activeAccountMeta.expenseHint}
-                      </div>
-                      {isCoordinatorAccountId(adminMethod) && (
-                        <div className="font-mono-num font-semibold text-indigo-700 dark:text-indigo-300">
-                          {activeAccountMeta.balanceLabel}: {formatRupiah(accountSummaries.coordinatorBalances[adminMethod] || 0)}
-                          {parsedAdminAmount > 0 && (
-                            <span
-                              className={
-                                adminType === 'income'
-                                  ? ' text-emerald-700 dark:text-emerald-400'
-                                  : ' text-rose-600 dark:text-rose-400'
-                              }
-                            >
-                              {' '}→{' '}
-                              {formatRupiah(
-                                (accountSummaries.coordinatorBalances[adminMethod] || 0) +
-                                  (adminType === 'income' ? parsedAdminAmount : -parsedAdminAmount)
-                              )}
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Akun Keuangan Sumber
+                        </label>
+                        {isScopedCoordinator && assignedCoordinatorAccount ? (
+                          <div className="w-full min-h-[46px] px-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/40 text-slate-900 dark:text-slate-100 text-sm font-semibold flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              {getPaymentMethodLabel(assignedCoordinatorAccount)}
                             </span>
+                            <span className="font-mono-num text-xs text-indigo-700 dark:text-indigo-300 shrink-0">
+                              {formatRupiah(expenseSourceBreakdown.totalBalance)}
+                            </span>
+                          </div>
+                        ) : (
+                          <DownwardSelect
+                            value={expenseSourceAccount}
+                            ariaLabel="Akun Keuangan Sumber"
+                            onChange={(val) => {
+                              setFormError(null);
+                              const nextSource = val as TransferAccountId;
+                              setExpenseSourceAccount(nextSource);
+                              setAccountManuallyEdited(true);
+                              if (!categoryManuallyEdited) {
+                                setAdminCategory(getDefaultCategoryForAccount(nextSource, 'expense'));
+                              }
+                            }}
+                            groups={[
+                              {
+                                label: 'AKUN KEUANGAN RT',
+                                options: accountSummaries.accounts
+                                  .filter((acc) => acc.meta.kind !== 'receivable')
+                                  .map((acc) => ({
+                                    value: acc.meta.id,
+                                    label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                                  })),
+                              },
+                              ...(accountSummaries.coordinatorAccounts.length > 0
+                                ? [
+                                    {
+                                      label: 'AKUN KEGIATAN',
+                                      options: accountSummaries.coordinatorAccounts.map((coord) => ({
+                                        value: coord.meta.id,
+                                        label: `${coord.meta.label} (${formatRupiah(coord.balance)})`,
+                                      })),
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        )}
+                        {!isScopedCoordinator &&
+                          (adminCategory === 'pengeluaran_hutang' ||
+                            adminCategory === 'pemberian_pinjaman') && (
+                            <div className="mt-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-3 py-2 text-xs text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                Ingin meminjamkan dana RT ke pihak ke-3 agar tetap tercatat sebagai{' '}
+                                <strong>Aset Piutang RT</strong> di akun <strong>Pinjaman</strong>?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openTransferModal(
+                                    expensePaymentMethod === 'transfer'
+                                      ? 'keu_rt_bank'
+                                      : 'keu_rt_tunai',
+                                    'pinjaman'
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold text-[11px] cursor-pointer whitespace-nowrap"
+                              >
+                                Gunakan Pindah Buku → Pinjaman
+                              </button>
+                            </div>
+                          )}
+                      </div>
+                    )}
+
+                    {/* Account Hint & Live Source Balance Check */}
+                    {adminType === 'expense' ? (() => {
+                      const showExpenseDeltaPreview = !submitting && parsedAdminAmount > 0;
+                      const expenseNotEnough =
+                        showExpenseDeltaPreview && !expenseBalanceCheck.sufficient;
+                      return (
+                        <div
+                          className={`rounded-xl border px-3.5 py-3 text-xs leading-relaxed space-y-2 ${
+                            expenseNotEnough
+                              ? 'bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800 text-red-900 dark:text-red-200'
+                              : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <div>
+                            <span className="font-bold text-slate-900 dark:text-slate-100">
+                              {activeAccountMeta.label} · {activeAccountMeta.expenseLabel}:
+                            </span>{' '}
+                            {activeAccountMeta.expenseHint}
+                          </div>
+                          {expenseBalanceCheck.perMethodEnforced && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div
+                                className={`rounded-lg bg-white dark:bg-slate-900 border p-2.5 ${
+                                  expenseNotEnough
+                                    ? 'border-red-300 dark:border-red-800'
+                                    : 'border-slate-200 dark:border-slate-800'
+                                }`}
+                              >
+                                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                  Saldo {expenseBalanceCheck.channelLabel} ({activeAccountMeta.label})
+                                </p>
+                                <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                  {formatRupiah(expenseBalanceCheck.availableMethodBalance)}
+                                  {showExpenseDeltaPreview && (
+                                    <span
+                                      className={
+                                        expenseNotEnough
+                                          ? ' text-red-600 dark:text-red-400'
+                                          : ' text-rose-600 dark:text-rose-400'
+                                      }
+                                    >
+                                      {' '}→{' '}
+                                      {formatRupiah(
+                                        expenseBalanceCheck.availableMethodBalance - parsedAdminAmount
+                                      )}
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                              <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
+                                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                  Total {activeAccountMeta.balanceLabel}
+                                </p>
+                                <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                  {formatRupiah(expenseSourceBreakdown.totalBalance)}
+                                  {showExpenseDeltaPreview && (
+                                    <span
+                                      className={
+                                        expenseNotEnough
+                                          ? ' text-red-600 dark:text-red-400'
+                                          : ' text-rose-600 dark:text-rose-400'
+                                      }
+                                    >
+                                      {' '}→{' '}
+                                      {formatRupiah(
+                                        expenseSourceBreakdown.totalBalance - parsedAdminAmount
+                                      )}
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+                          {expenseNotEnough && expenseBalanceCheck.errorMessage && (
+                            <div className="rounded-lg bg-red-100/80 dark:bg-red-950/60 border border-red-200 dark:border-red-800 px-3 py-2 text-red-700 dark:text-red-300 font-semibold flex items-start gap-2 leading-snug">
+                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                              <span>
+                                {expenseBalanceCheck.errorMessage} Transaksi pengeluaran tidak dapat
+                                dilakukan.
+                              </span>
+                            </div>
                           )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })() : (
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+                        <div>
+                          <span className="font-bold text-slate-900 dark:text-slate-100">
+                            {activeAccountMeta.label} · {activeAccountMeta.incomeLabel}:
+                          </span>{' '}
+                          {activeAccountMeta.incomeHint}
+                        </div>
+                        {isCoordinatorAccountId(adminMethod) && (
+                          <div className="font-mono-num font-semibold text-indigo-700 dark:text-indigo-300">
+                            {activeAccountMeta.balanceLabel}:{' '}
+                            {formatRupiah(accountSummaries.coordinatorBalances[adminMethod] || 0)}
+                            {parsedAdminAmount > 0 && (
+                              <span className="text-emerald-700 dark:text-emerald-400">
+                                {' '}→{' '}
+                                {formatRupiah(
+                                  (accountSummaries.coordinatorBalances[adminMethod] || 0) +
+                                    parsedAdminAmount
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Bulan Tagihan, Metode Pembayaran, Periode & Tarif/Nominal */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
@@ -5249,44 +6025,60 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                         <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
                           Metode Pembayaran
                         </label>
-                        <DownwardSelect
-                          value="tunai"
-                          ariaLabel="Metode Pembayaran"
-                          onChange={(val) => {
-                            if (val === 'transfer') return;
-                            const nextMethod = val as PaymentMethod;
-                            const nextAcc = normalizeTransferAccount(nextMethod);
-                            setAdminMethod(nextMethod);
-                            setAccountManuallyEdited(true);
-                            if (isCoordinatorExpenseRestricted && adminType === 'expense') {
-                              const isValidCoordCat = effectiveAdminExpenseCategoryGroups.some((g) =>
-                                g.items.some((item) => item.id === adminCategory)
-                              );
-                              if (!isValidCoordCat) {
-                                setAdminCategory(
-                                  effectiveAdminExpenseCategoryGroups[0]?.items[0]?.id ||
-                                    'kegiatan_biaya_pelaksanaan'
-                                );
+                        {adminType === 'expense' ? (
+                          <DownwardSelect
+                            value={expensePaymentMethod}
+                            ariaLabel="Metode Pembayaran"
+                            onChange={(val) => {
+                              setFormError(null);
+                              setExpensePaymentMethod(val as 'transfer' | 'tunai');
+                            }}
+                            options={[
+                              {
+                                value: 'tunai',
+                                label: expenseBalanceCheck.perMethodEnforced
+                                  ? `Tunai (Saldo: ${formatRupiah(expenseSourceBreakdown.tunaiBalance)})`
+                                  : 'Tunai',
+                              },
+                              {
+                                value: 'transfer',
+                                label: expenseBalanceCheck.perMethodEnforced
+                                  ? `Transfer (Saldo: ${formatRupiah(expenseSourceBreakdown.transferBalance)})`
+                                  : 'Transfer',
+                              },
+                            ]}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        ) : (
+                          <DownwardSelect
+                            value="tunai"
+                            ariaLabel="Metode Pembayaran"
+                            onChange={(val) => {
+                              if (val === 'transfer') return;
+                              const nextMethod = val as PaymentMethod;
+                              const nextAcc = normalizeTransferAccount(nextMethod);
+                              setAdminMethod(nextMethod);
+                              setAccountManuallyEdited(true);
+                              if (!categoryManuallyEdited) {
+                                const nextCat = getDefaultCategoryForAccount(nextAcc, adminType);
+                                setAdminCategory(nextCat);
+                                if (adminType === 'income' && nextCat === 'iuran_rt' && selectedAdminResident) {
+                                  syncResidentIuranPayment(
+                                    selectedAdminResident,
+                                    currentMonth,
+                                    adminPeriodMonths,
+                                    titleManuallyEdited
+                                  );
+                                }
                               }
-                            } else if (!categoryManuallyEdited) {
-                              const nextCat = getDefaultCategoryForAccount(nextAcc, adminType);
-                              setAdminCategory(nextCat);
-                              if (adminType === 'income' && nextCat === 'iuran_rt' && selectedAdminResident) {
-                                syncResidentIuranPayment(
-                                  selectedAdminResident,
-                                  currentMonth,
-                                  adminPeriodMonths,
-                                  titleManuallyEdited
-                                );
-                              }
-                            }
-                          }}
-                          options={[
-                            { value: 'transfer', label: 'Transfer', disabled: true },
-                            { value: 'tunai', label: 'Tunai' },
-                          ]}
-                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                        />
+                            }}
+                            options={[
+                              { value: 'transfer', label: 'Transfer', disabled: true },
+                              { value: 'tunai', label: 'Tunai' },
+                            ]}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        )}
                       </div>
 
                       {isAdminIuranRt && (
@@ -5393,10 +6185,22 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                 )}
               </div>
 
-              <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex justify-end gap-2.5 sm:gap-3 shrink-0 pb-safe">
+              <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0 pb-safe">
+                {isInsufficientSourceBalance ? (
+                  <p className="text-xs font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Saldo sumber tidak mencukupi</span>
+                  </p>
+                ) : (
+                  <span />
+                )}
                 <button
                   type="submit"
-                  disabled={submitting || (adminType === 'income' && !selectedAdminResident)}
+                  disabled={
+                    submitting ||
+                    (adminType === 'income' && !selectedAdminResident) ||
+                    isInsufficientSourceBalance
+                  }
                   onClick={() => triggerActionClick('simpan', () => {})}
                   className={`min-h-[44px] px-5 sm:px-6 rounded-xl border text-sm font-semibold transition-all cursor-pointer touch-manipulation select-none enabled:active:scale-[0.98] disabled:opacity-55 disabled:cursor-not-allowed ${
                     clickedAction === 'simpan' || submitting
@@ -5832,6 +6636,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                       className={`w-7 h-7 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 mt-0.5 sm:mt-0 ${
                         isCancelled
                           ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                          : tx.category === 'pindah_buku'
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
                           : isIncome
                           ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
                           : 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400'
@@ -5839,6 +6645,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     >
                       {isCancelled ? (
                         <Ban className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
+                      ) : tx.category === 'pindah_buku' ? (
+                        <ArrowLeftRight className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
                       ) : isIncome ? (
                         <ArrowDownLeft className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
                       ) : (
@@ -5869,7 +6677,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                       </div>
                       <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                         {isInternalTransferCategory(tx.category)
-                          ? `${getCategoryLabel(tx.category)} · ${getTransactionPaymentMethodLabel(
+                          ? `${getCategoryLabel(tx.category)} · ${getTransactionMethodDisplayLabel(
                               tx
                             )} · Dicatat oleh ${tx.residentName} · ${formatTimestamp(
                               tx.updatedAt || tx.createdAt
@@ -6002,12 +6810,14 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                         className={`w-full text-right whitespace-nowrap font-mono-num text-xs sm:text-base font-bold tabular-nums leading-tight ${
                           isCancelled
                             ? 'line-through text-slate-400 dark:text-slate-500'
+                            : tx.category === 'pindah_buku'
+                            ? 'text-blue-700 dark:text-blue-400'
                             : isIncome
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-slate-900 dark:text-slate-100'
                         }`}
                       >
-                        {isIncome ? '+' : '-'}
+                        {tx.category === 'pindah_buku' ? '' : isIncome ? '+' : '-'}
                         {formatRupiah(tx.amount)}
                       </p>
                       <p
@@ -6016,6 +6826,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             ? 'text-red-600 dark:text-red-400'
                             : tx.status === 'pending'
                             ? 'text-amber-700 dark:text-amber-400'
+                            : tx.category === 'pindah_buku'
+                            ? 'text-blue-700 dark:text-blue-400'
                             : isSettledMonth || tx.status === 'approved'
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-amber-700 dark:text-amber-400'
@@ -6029,6 +6841,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           ? txUnderpaid
                             ? 'Kurang Bayar · Menunggu'
                             : 'Menunggu Verifikasi'
+                          : tx.category === 'pindah_buku'
+                          ? 'Pindah Buku'
                           : tx.category === 'pindah_buku_masuk'
                           ? 'Penerimaan'
                           : tx.category === 'pindah_buku_keluar'

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Accessibility,
   AlertTriangle,
   ArrowDownLeft,
   ArrowLeftRight,
@@ -14,7 +15,9 @@ import {
   Copy,
   FileBarChart2,
   Megaphone,
+  Moon,
   ShieldCheck,
+  Sun,
   UserCheck,
   Wallet,
 } from 'lucide-react';
@@ -37,12 +40,14 @@ import {
   formatMonthLabel,
   formatRupiah,
   formatTimestamp,
+  getAccountMethodBalanceBreakdown,
   getCategoryLabel,
   getCurrentYearMonth,
   getPaymentMethodLabel,
   getResidentMonthDuesSummary,
   getResidentPaidMonthsCoverage,
   getTransactionDisplayTitle,
+  getTransactionMethodDisplayLabel,
   getTransactionPaymentMethodLabel,
   isCoordinatorAccountId,
   isInternalTransferCategory,
@@ -74,6 +79,10 @@ interface DashboardViewProps {
   onOpenTutorial: () => void;
   onQuickPayDues: () => void;
   onViewMyDues?: () => void;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
+  elderlyMode: boolean;
+  onToggleElderlyMode: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -91,6 +100,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenTutorial,
   onQuickPayDues,
   onViewMyDues,
+  darkMode,
+  onToggleDarkMode,
+  elderlyMode,
+  onToggleElderlyMode,
 }) => {
   const [copiedBank, setCopiedBank] = useState(false);
   const [clickedAction, setClickedAction] = useState<'dues' | 'tutorial' | null>(null);
@@ -136,31 +149,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
   const netBalance = accountSummaries.liquidCashTotal;
 
-  // Rincian saldo Keu. RT berdasarkan metode: Tunai vs Bank (dari transfer)
-  const { keuRtTunaiBalance, keuRtBankBalance } = (() => {
-    let tunai = 0;
-    let bank = 0;
-    for (const tx of approvedTx) {
-      if (isCoordinatorAccountId(tx.paymentMethod)) continue;
-      const accId = normalizeFinancialAccount(tx.paymentMethod);
-      if (accId !== 'keu_rt') continue;
-      const amt = Math.max(0, Number(tx.amount) || 0);
-      const delta = tx.type === 'income' ? amt : -amt;
-      const rawMethod = String(tx.paymentMethod || '').trim().toLowerCase();
-      const rawNotes = String(tx.notes || '').toLowerCase();
-      const isBankTransfer =
-        rawMethod === 'transfer' ||
-        rawMethod === 'bank' ||
-        rawNotes.includes('metode: transfer') ||
-        rawNotes.includes('via rekening bank');
-      if (isBankTransfer) {
-        bank += delta;
-      } else {
-        tunai += delta;
-      }
-    }
-    return { keuRtTunaiBalance: tunai, keuRtBankBalance: bank };
-  })();
+  // Rincian saldo Keu. RT berdasarkan metode: Tunai vs Bank (termasuk pindah buku 1-baris maupun legacy)
+  const keuRtBreakdown = getAccountMethodBalanceBreakdown(transactions, 'keu_rt', {
+    accountsOverride: financialAccounts,
+    activitiesOverride: activities,
+  });
+  const keuRtTunaiBalance = keuRtBreakdown.tunaiBalance;
+  const keuRtBankBalance = keuRtBreakdown.transferBalance;
 
   // Pemasukan, Iuran Bulanan, dan Pengeluaran khusus bulan berjalan (arus kas likuid RT)
   const currentMonthApprovedTx = approvedTx.filter(
@@ -353,15 +348,54 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-3 sm:space-y-6">
-      {/* Top Account Role + Today Date & Live Clock Strip */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-2 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight">
-            {rtSettings.rtName}/{rtSettings.rwName} · {rtSettings.kelurahan}
-          </span>
+      {/* Top Account Role + Today Date, Live Clock & Quick Display Mode Icons Strip */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-2 sm:py-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <span className="text-[11px] sm:text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight order-1">
+          {rtSettings.rtName}/{rtSettings.rwName} · {rtSettings.kelurahan}
+        </span>
+
+        <div
+          aria-label="Pengaturan Cepat Tampilan"
+          className="flex items-center gap-1.5 shrink-0 order-2 sm:order-3"
+        >
+          <button
+            type="button"
+            onClick={onToggleDarkMode}
+            aria-pressed={darkMode}
+            aria-label={darkMode ? 'Nonaktifkan Mode Gelap' : 'Aktifkan Mode Gelap'}
+            title={darkMode ? 'Mode Gelap: Aktif' : 'Mode Gelap: Nonaktif'}
+            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center transition-all duration-150 cursor-pointer touch-manipulation select-none active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 ${
+              darkMode
+                ? 'bg-emerald-700 border-emerald-700 text-white shadow-xs'
+                : 'bg-slate-100/80 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+            }`}
+          >
+            {darkMode ? (
+              <Sun className="w-4 h-4" />
+            ) : (
+              <Moon className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleElderlyMode}
+            aria-pressed={elderlyMode}
+            aria-label={
+              elderlyMode ? 'Nonaktifkan Mode Ramah Lansia' : 'Aktifkan Mode Ramah Lansia'
+            }
+            title={elderlyMode ? 'Mode Ramah Lansia: Aktif' : 'Mode Ramah Lansia: Nonaktif'}
+            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center transition-all duration-150 cursor-pointer touch-manipulation select-none active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 ${
+              elderlyMode
+                ? 'bg-emerald-700 border-emerald-700 text-white shadow-xs'
+                : 'bg-slate-100/80 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Accessibility className="w-4 h-4" />
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 sm:gap-3 text-[11px] sm:text-sm leading-tight">
+        <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-2 sm:gap-3 text-[11px] sm:text-sm leading-tight order-3 sm:order-2 sm:ml-auto">
           <div className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
             <CalendarDays className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <span className="capitalize">{formattedTodayDate}</span>
@@ -419,6 +453,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </span>
                     </React.Fragment>
                   ))}
+                {accountSummaries.totalReceivable !== 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-bold text-emerald-50">
+                      Total Aset RT: {formatRupiah(accountSummaries.totalAssets)}
+                    </span>
+                  </>
+                )}
                 {accountSummaries.totalCoordinatorBalance !== 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -899,11 +941,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </div>
                         <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate leading-tight">
                           {isInternalTransferCategory(tx.category)
-                            ? `${getCategoryLabel(tx.category)} · ${getTransactionPaymentMethodLabel(
+                            ? `${getCategoryLabel(tx.category)} · ${getTransactionMethodDisplayLabel(
                                 tx
                               )} · ${
                                 isCancelled
                                   ? 'Batal'
+                                  : tx.category === 'pindah_buku'
+                                  ? 'Pindah Buku'
                                   : tx.category === 'pindah_buku_masuk'
                                   ? 'Penerimaan'
                                   : 'Pindah Buku Keluar'
@@ -932,12 +976,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       className={`font-mono-num text-xs sm:text-sm font-bold tabular-nums shrink-0 ${
                         isCancelled
                           ? 'line-through text-slate-400 dark:text-slate-500'
+                          : tx.category === 'pindah_buku'
+                          ? 'text-blue-700 dark:text-blue-400'
                           : isIncome
                           ? 'text-emerald-700 dark:text-emerald-400'
                           : 'text-slate-900 dark:text-slate-100'
                       }`}
                     >
-                      {isIncome ? '+' : '-'}
+                      {tx.category === 'pindah_buku' ? '' : isIncome ? '+' : '-'}
                       {formatRupiah(tx.amount)}
                     </p>
                   </div>

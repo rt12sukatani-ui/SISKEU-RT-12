@@ -36,6 +36,7 @@ import {
   getResidentMonthDuesSummary,
   getResidentPaidMonthsCoverage,
   getTransactionDisplayTitle,
+  getTransactionMethodDisplayLabel,
   getTransactionPaymentMethodLabel,
   isInternalTransferCategory,
   isOpeningBalanceTransaction,
@@ -619,9 +620,21 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
     const selectedCoordinatorId =
       recapCategory === 'all' ? null : normalizeCoordinatorAccountId(recapCategory);
     return recapDisplayMonthTx.filter((tx) => {
-      if (recapFlow !== 'all' && tx.type !== recapFlow) return false;
-      if (recapMethod !== 'all' && normalizeTransferAccount(tx.paymentMethod) !== recapMethod) {
-        return false;
+      if (recapFlow !== 'all') {
+        if (tx.category === 'pindah_buku') return false;
+        if (tx.type !== recapFlow) return false;
+      }
+      if (recapMethod !== 'all') {
+        const matchesPrimary = normalizeTransferAccount(tx.paymentMethod) === recapMethod;
+        const matchesTransferFrom = Boolean(
+          tx.transferFromAccount && normalizeTransferAccount(tx.transferFromAccount) === recapMethod
+        );
+        const matchesTransferTo = Boolean(
+          tx.transferToAccount && normalizeTransferAccount(tx.transferToAccount) === recapMethod
+        );
+        if (!matchesPrimary && !matchesTransferFrom && !matchesTransferTo) {
+          return false;
+        }
       }
       if (recapCategory !== 'all') {
         const matchesCategory = matchedCats
@@ -629,20 +642,29 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
           : tx.category === recapCategory;
         const matchesCoordinatorAccount = Boolean(
           selectedCoordinatorId &&
-            normalizeCoordinatorAccountId(tx.paymentMethod) === selectedCoordinatorId
+            (normalizeCoordinatorAccountId(tx.paymentMethod) === selectedCoordinatorId ||
+              (tx.transferFromAccount &&
+                normalizeCoordinatorAccountId(tx.transferFromAccount) === selectedCoordinatorId) ||
+              (tx.transferToAccount &&
+                normalizeCoordinatorAccountId(tx.transferToAccount) === selectedCoordinatorId))
         );
         if (!matchesCategory && !matchesCoordinatorAccount) {
           return false;
         }
       }
       if (q) {
-        const flowText = tx.type === 'income' ? 'penerimaan pemasukan masuk' : 'pengeluaran keluar';
+        const flowText =
+          tx.category === 'pindah_buku'
+            ? 'pindah buku transfer'
+            : tx.type === 'income'
+            ? 'penerimaan pemasukan masuk'
+            : 'pengeluaran keluar';
         const revText = `${isTransactionResubmitted(tx) ? 'pembaruan' : ''} ${
           tx.status === 'cancelled' ? 'batal dibatalkan' : ''
         }`;
         const hay = `${getTransactionDisplayTitle(tx)} ${tx.title} ${tx.residentName} ${tx.houseBlock} ${getCategoryLabel(
           tx.category
-        )} ${getPaymentMethodLabel(tx.paymentMethod)} ${getTransactionPaymentMethodLabel(tx)} ${tx.notes || ''} ${flowText} ${revText}`.toLowerCase();
+        )} ${getPaymentMethodLabel(tx.paymentMethod)} ${getTransactionMethodDisplayLabel(tx)} ${getTransactionPaymentMethodLabel(tx)} ${tx.notes || ''} ${flowText} ${revText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -654,7 +676,9 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
       filteredRecapTransactions
         .filter(
           (t) =>
-            t.type === 'income' && (t.status === 'approved' || t.status === 'kurang_bayar')
+            !isInternalTransferCategory(t.category) &&
+            t.type === 'income' &&
+            (t.status === 'approved' || t.status === 'kurang_bayar')
         )
         .reduce((sum, t) => sum + Number(t.amount || 0), 0),
     [filteredRecapTransactions]
@@ -665,7 +689,9 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
       filteredRecapTransactions
         .filter(
           (t) =>
-            t.type === 'expense' && (t.status === 'approved' || t.status === 'kurang_bayar')
+            !isInternalTransferCategory(t.category) &&
+            t.type === 'expense' &&
+            (t.status === 'approved' || t.status === 'kurang_bayar')
         )
         .reduce((sum, t) => sum + Number(t.amount || 0), 0),
     [filteredRecapTransactions]
@@ -988,9 +1014,16 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
             <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
               Posisi Saldo Akun Keuangan
             </h2>
-            <span className="text-[11px] sm:text-xs font-semibold text-emerald-700 dark:text-emerald-400 font-mono-num tabular-nums">
-              Total Kas Likuid: {formatRupiah(accountSummaries.liquidCashTotal)}
-            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] sm:text-xs font-semibold font-mono-num tabular-nums">
+              <span className="text-emerald-700 dark:text-emerald-400">
+                Total Kas Likuid: {formatRupiah(accountSummaries.liquidCashTotal)}
+              </span>
+              {accountSummaries.totalReceivable !== 0 && (
+                <span className="text-sky-700 dark:text-sky-400">
+                  Total Aset RT: {formatRupiah(accountSummaries.totalAssets)}
+                </span>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3">
             {accountSummaries.accounts.map((acc) => (
@@ -1270,7 +1303,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                           {getCategoryLabel(tx.category)}
                         </td>
                         <td className="py-3.5 px-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {getTransactionPaymentMethodLabel(tx)}
+                          {getTransactionMethodDisplayLabel(tx)}
                         </td>
                         <td
                           className={`py-3.5 pl-3 pr-6 text-right font-mono-num font-bold tabular-nums whitespace-nowrap ${
@@ -1278,12 +1311,14 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                               ? 'line-through text-slate-400 dark:text-slate-500'
                               : isPending
                               ? 'text-amber-700 dark:text-amber-400'
+                              : tx.category === 'pindah_buku'
+                              ? 'text-blue-700 dark:text-blue-400'
                               : isIncome
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-red-600 dark:text-red-400'
                           }`}
                         >
-                          {isIncome ? '+' : '-'}
+                          {tx.category === 'pindah_buku' ? '' : isIncome ? '+' : '-'}
                           {formatRupiah(tx.amount)}
                         </td>
                       </tr>
@@ -1335,7 +1370,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                         </div>
                         <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-tight">
                           {formatTxDate(tx.createdAt)} · {formatTxTime(tx.createdAt)} ·{' '}
-                          {getTransactionPaymentMethodLabel(tx)}
+                          {getTransactionMethodDisplayLabel(tx)}
                         </p>
                       </div>
                       <p
@@ -1344,12 +1379,14 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                             ? 'line-through text-slate-400 dark:text-slate-500'
                             : isPending
                             ? 'text-amber-700 dark:text-amber-400'
+                            : tx.category === 'pindah_buku'
+                            ? 'text-blue-700 dark:text-blue-400'
                             : isIncome
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-red-600 dark:text-red-400'
                         }`}
                       >
-                        {isIncome ? '+' : '-'}
+                        {tx.category === 'pindah_buku' ? '' : isIncome ? '+' : '-'}
                         {formatRupiah(tx.amount)}
                       </p>
                     </div>

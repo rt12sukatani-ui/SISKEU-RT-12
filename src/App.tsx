@@ -150,6 +150,8 @@ import {
   getTransferAccountMeta,
   getTransferLegSpecs,
   getResidentPaidMonthsCoverage,
+  getSingleTransferDetails,
+  getTransactionPaymentChannel,
   isInternalTransferCategory,
   isResidentDuesCategory,
   isTransactionCancelledOrRejected,
@@ -161,6 +163,7 @@ import {
   slugifyIdentifier,
   syncCategoryLabelRegistry,
   syncDynamicAccountsRegistry,
+  validateSourceAccountBalance,
 } from './utils/format';
 import {
   ALL_RBAC_PERMISSIONS,
@@ -2524,6 +2527,22 @@ export default function App() {
         rbac.assignedCoordinatorAccount && !rbac.canManageKasIncomeAndVerify
           ? rbac.assignedCoordinatorAccount
           : data.paymentMethod;
+      if (data.type === 'expense') {
+        const balanceCheck = validateSourceAccountBalance({
+          transactions,
+          sourceAccountId: normalizeTransferAccount(effectivePaymentMethod),
+          channel: getTransactionPaymentChannel({
+            paymentMethod: effectivePaymentMethod,
+            notes: data.notes,
+          }),
+          amount: data.amount,
+          accountsOverride: financialAccounts,
+          activitiesOverride: activities,
+        });
+        if (!balanceCheck.sufficient) {
+          throw new Error(balanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi.');
+        }
+      }
       const baseTx: KasTransaction = {
         id: newTxId,
         type: data.type,
@@ -2941,13 +2960,27 @@ export default function App() {
   const handleAdminTransferAccounts = async (data: {
     fromAccount: TransferAccountId;
     toAccount: TransferAccountId;
+    fromChannel?: 'tunai' | 'transfer';
+    toChannel?: 'tunai' | 'transfer';
     amount: number;
     billingMonth: string;
     title: string;
     notes: string;
   }) => {
     if (!currentUser || !profile) return;
-    if (data.fromAccount === data.toAccount) {
+    if (isMutatingRef.current) return;
+    const inferredChannel = getTransactionPaymentChannel({
+      paymentMethod: data.fromAccount,
+      notes: data.notes,
+    });
+    const fromChannel: 'tunai' | 'transfer' = data.fromChannel || inferredChannel;
+    const toChannel: 'tunai' | 'transfer' = data.toChannel || fromChannel;
+    const isKeuRtChannelTransfer =
+      data.fromAccount === 'keu_rt' &&
+      data.toAccount === 'keu_rt' &&
+      fromChannel !== toChannel;
+
+    if (data.fromAccount === data.toAccount && !isKeuRtChannelTransfer) {
       throw new Error('Akun asal dan akun tujuan pindah buku tidak boleh sama.');
     }
     if (
@@ -2962,93 +2995,97 @@ export default function App() {
     const conn = requireActiveSheet();
     if (!conn || !sheetInfo) return;
 
-    const specs = getTransferLegSpecs(data.fromAccount, data.toAccount, data.amount);
-    const fromLabel = getPaymentMethodLabel(data.fromAccount);
-    const toLabel = getPaymentMethodLabel(data.toAccount);
+    const specs = getTransferLegSpecs(data.fromAccount, data.toAccount, data.amount, {
+      fromChannel: data.fromAccount === 'keu_rt' ? fromChannel : undefined,
+      toChannel: data.toAccount === 'keu_rt' ? toChannel : undefined,
+    });
+    const transferBalanceCheck = validateSourceAccountBalance({
+      transactions,
+      sourceAccountId: data.fromAccount,
+      channel: fromChannel,
+      amount: data.amount,
+      enforceForDelta: specs.fromDelta < 0 ? 'negative' : 'none',
+      accountsOverride: financialAccounts,
+      activitiesOverride: activities,
+    });
+    if (!transferBalanceCheck.sufficient) {
+      throw new Error(
+        transferBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi untuk pindah buku.'
+      );
+    }
+    const fromLabel =
+      data.fromAccount === 'keu_rt'
+        ? fromChannel === 'transfer'
+          ? 'Keu. RT (Bank)'
+          : 'Keu. RT (Tunai)'
+        : getPaymentMethodLabel(data.fromAccount);
+    const toLabel =
+      data.toAccount === 'keu_rt'
+        ? toChannel === 'transfer'
+          ? 'Keu. RT (Bank)'
+          : 'Keu. RT (Tunai)'
+        : getPaymentMethodLabel(data.toAccount);
     const rawCustomTitle = data.title.trim();
     const customTitle =
       rawCustomTitle && rawCustomTitle.toLowerCase() !== specs.defaultTitle.toLowerCase()
         ? rawCustomTitle
         : '';
-    const baseNotes = data.notes.trim();
+    const cleanBaseNotes = data.notes
+      .replace(/\s*\(?\s*Metode:\s*(Transfer|Tunai)\s*\)?/gi, '')
+      .trim();
+    const methodFlowTag =
+      fromChannel !== toChannel
+        ? `Metode: ${fromChannel === 'transfer' ? 'Bank → Tunai' : 'Tunai → Bank'}`
+        : `Metode: ${fromChannel === 'transfer' ? 'Transfer' : 'Tunai'}`;
+    const sourcePaymentMethod: PaymentMethod =
+      data.fromAccount === 'keu_rt'
+        ? fromChannel === 'transfer'
+          ? 'transfer'
+          : 'tunai'
+        : data.fromAccount;
 
     isMutatingRef.current = true;
     try {
-      const nowMs = Date.now();
-      const sourceIso = new Date(nowMs).toISOString();
-      // +1000ms pada transaksi tujuan agar urutan Riwayat Transaksi selalu deterministik (Penerimaan di atas)
-      const destIso = new Date(nowMs + 1000).toISOString();
-      const sourceTitle = (
-        customTitle ? `${specs.sourceDefaultTitle} · ${customTitle}` : specs.sourceDefaultTitle
+      const nowIso = new Date().toISOString();
+      const transferTitle = (
+        customTitle ? `${specs.defaultTitle} · ${customTitle}` : specs.defaultTitle
       ).slice(0, 120);
-      const destTitle = (
-        customTitle ? `${specs.destDefaultTitle} · ${customTitle}` : specs.destDefaultTitle
-      ).slice(0, 120);
-      const sourceTx: KasTransaction = {
+      const transferTx: KasTransaction = {
         id: generateRecordId('tx'),
         type: specs.fromType,
-        category: specs.fromCategory,
-        title: sourceTitle,
+        category: 'pindah_buku',
+        title: transferTitle,
         amount: data.amount,
         billingMonth: data.billingMonth,
         residentUid: currentUser.uid,
         residentName: profile.displayName.slice(0, 80),
         houseBlock: profile.houseBlock.slice(0, 30),
-        paymentMethod: data.fromAccount,
+        paymentMethod: sourcePaymentMethod,
         proofImageData: '',
         status: 'approved',
         verifiedBy: currentUser.uid,
         rejectionReason: '',
-        notes: (baseNotes
-          ? `Pindah buku keluar dari ${fromLabel} ke ${toLabel} · ${baseNotes}`
-          : `Pindah buku keluar dari ${fromLabel} ke ${toLabel}`
+        notes: (cleanBaseNotes
+          ? `Pindah buku dari ${fromLabel} ke ${toLabel} · ${cleanBaseNotes} (${methodFlowTag})`
+          : `Pindah buku dari ${fromLabel} ke ${toLabel} (${methodFlowTag})`
         ).slice(0, 300),
         communityId: 'warga_rt',
         createdByUid: currentUser.uid,
-        createdAt: sourceIso,
-        updatedAt: sourceIso,
+        transferFromAccount: data.fromAccount,
+        transferToAccount: data.toAccount,
+        transferFromChannel: fromChannel,
+        transferToChannel: toChannel,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
-      const destTx: KasTransaction = {
-        id: generateRecordId('tx'),
-        type: specs.toType,
-        category: specs.toCategory,
-        title: destTitle,
-        amount: data.amount,
-        billingMonth: data.billingMonth,
-        residentUid: currentUser.uid,
-        residentName: profile.displayName.slice(0, 80),
-        houseBlock: profile.houseBlock.slice(0, 30),
-        paymentMethod: data.toAccount,
-        proofImageData: '',
-        status: 'approved',
-        verifiedBy: currentUser.uid,
-        rejectionReason: '',
-        notes: (baseNotes
-          ? `Penerimaan pindah buku dari ${fromLabel} ke ${toLabel} · ${baseNotes}`
-          : `Penerimaan pindah buku dari ${fromLabel} ke ${toLabel}`
-        ).slice(0, 300),
-        communityId: 'warga_rt',
-        createdByUid: currentUser.uid,
-        createdAt: destIso,
-        updatedAt: destIso,
-      };
-      await appendSheetRows(conn, SHEET_TABS.TRANSACTIONS, [
-        transactionToRow(sourceTx),
-        transactionToRow(destTx),
-      ]);
+      await appendSheetRows(conn, SHEET_TABS.TRANSACTIONS, [transactionToRow(transferTx)]);
       setTransactions((prev) =>
-        sortByCreatedAtDesc([
-          destTx,
-          sourceTx,
-          ...prev.filter((t) => t.id !== destTx.id && t.id !== sourceTx.id),
-        ])
+        sortByCreatedAtDesc([transferTx, ...prev.filter((t) => t.id !== transferTx.id)])
       );
       await refreshSpreadsheetData(conn, true);
       showToast(
         'Pindah Buku Berhasil',
-        specs.toType === 'income'
-          ? `Penerimaan ${toLabel} dari ${fromLabel} · ${formatRupiah(data.amount)}`
-          : `${fromLabel} → ${toLabel} · ${formatRupiah(data.amount)}`
+        `${fromLabel} → ${toLabel} · ${formatRupiah(data.amount)}`
       );
     } catch (err) {
       if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
@@ -3420,6 +3457,42 @@ export default function App() {
       updatedAt: nowIso,
     };
 
+    const editSingleTransfer = getSingleTransferDetails(updatedTx);
+    if (
+      editSingleTransfer &&
+      (updatedTx.status === 'approved' || updatedTx.status === 'kurang_bayar')
+    ) {
+      const editBalanceCheck = validateSourceAccountBalance({
+        transactions,
+        sourceAccountId: editSingleTransfer.fromAccount,
+        channel: editSingleTransfer.fromChannel,
+        amount: updatedTx.amount,
+        excludeTxIds: [tx.id],
+        enforceForDelta: editSingleTransfer.fromDelta < 0 ? 'negative' : 'none',
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!editBalanceCheck.sufficient) {
+        throw new Error(editBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi.');
+      }
+    } else if (
+      updatedTx.type === 'expense' &&
+      (updatedTx.status === 'approved' || updatedTx.status === 'kurang_bayar')
+    ) {
+      const editBalanceCheck = validateSourceAccountBalance({
+        transactions,
+        sourceAccountId: normalizeTransferAccount(updatedTx.paymentMethod),
+        channel: getTransactionPaymentChannel(updatedTx),
+        amount: updatedTx.amount,
+        excludeTxIds: [tx.id],
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!editBalanceCheck.sufficient) {
+        throw new Error(editBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi.');
+      }
+    }
+
     const resident = residents.find(
       (r) => r.uid === updatedTx.residentUid || (r.registryId && r.registryId === updatedTx.residentUid)
     );
@@ -3703,9 +3776,55 @@ export default function App() {
       createdByUid: currentUser.uid,
       revisionTag: 'resubmitted',
       resubmittedFromId: originalTx.id,
+      ...(originalTx.transferFromAccount
+        ? { transferFromAccount: originalTx.transferFromAccount }
+        : {}),
+      ...(originalTx.transferToAccount
+        ? { transferToAccount: originalTx.transferToAccount }
+        : {}),
+      ...(originalTx.transferFromChannel
+        ? { transferFromChannel: originalTx.transferFromChannel }
+        : {}),
+      ...(originalTx.transferToChannel
+        ? { transferToChannel: originalTx.transferToChannel }
+        : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+
+    const resubmitSingleTransfer = getSingleTransferDetails(newTx);
+    if (
+      resubmitSingleTransfer &&
+      (newTx.status === 'approved' || newTx.status === 'kurang_bayar')
+    ) {
+      const resubmitBalanceCheck = validateSourceAccountBalance({
+        transactions,
+        sourceAccountId: resubmitSingleTransfer.fromAccount,
+        channel: resubmitSingleTransfer.fromChannel,
+        amount: newTx.amount,
+        enforceForDelta: resubmitSingleTransfer.fromDelta < 0 ? 'negative' : 'none',
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!resubmitBalanceCheck.sufficient) {
+        throw new Error(resubmitBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi.');
+      }
+    } else if (
+      newTx.type === 'expense' &&
+      (newTx.status === 'approved' || newTx.status === 'kurang_bayar')
+    ) {
+      const resubmitBalanceCheck = validateSourceAccountBalance({
+        transactions,
+        sourceAccountId: normalizeTransferAccount(newTx.paymentMethod),
+        channel: getTransactionPaymentChannel(newTx),
+        amount: newTx.amount,
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!resubmitBalanceCheck.sufficient) {
+        throw new Error(resubmitBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi.');
+      }
+    }
 
     const resident = residents.find(
       (r) => r.uid === newTx.residentUid || (r.registryId && r.registryId === newTx.residentUid)
@@ -5703,6 +5822,10 @@ export default function App() {
                         setFocusKasTransactionsKey((k) => k + 1);
                         setActiveTab('kas');
                       }}
+                      darkMode={darkMode}
+                      onToggleDarkMode={() => setDarkMode((d) => !d)}
+                      elderlyMode={elderlyMode}
+                      onToggleElderlyMode={() => void handleToggleElderlyMode()}
                     />
                   )}
 

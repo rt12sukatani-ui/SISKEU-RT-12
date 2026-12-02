@@ -253,10 +253,19 @@ export function getCoordinatorAccountForPosition(
 }
 
 export function isTransactionScopedToCoordinator(
-  tx: Pick<KasTransaction, 'paymentMethod' | 'category'>,
+  tx: Pick<
+    KasTransaction,
+    'paymentMethod' | 'category' | 'transferFromAccount' | 'transferToAccount'
+  >,
   coordId: CoordinatorAccountId
 ): boolean {
   if (normalizeTransferAccount(tx.paymentMethod) === coordId) return true;
+  if (tx.transferFromAccount && normalizeTransferAccount(tx.transferFromAccount) === coordId) {
+    return true;
+  }
+  if (tx.transferToAccount && normalizeTransferAccount(tx.transferToAccount) === coordId) {
+    return true;
+  }
   const meta = getCoordinatorActivityMeta(coordId);
   if (!meta) return false;
   return meta.relatedCategoryIds.includes(String(tx.category || ''));

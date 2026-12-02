@@ -285,6 +285,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   kegiatan_administrasi: 'administrasi',
   kegiatan_atk_laporan: 'atk/laporan',
   // Internal / Akun Keuangan
+  pindah_buku: 'Pindah Buku',
   pindah_buku_masuk: 'Penerimaan Pindah Buku',
   pindah_buku_keluar: 'Pindah Buku (Keluar)',
   saldo_awal: 'Saldo Awal',
@@ -371,6 +372,7 @@ export const LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS = new Set<string>([
   'pembayaran_hutang',
   'belanja_kartu_kredit',
   'tarik_transfer_akun',
+  'pindah_buku',
   'pindah_buku_masuk',
   'pindah_buku_keluar',
   'saldo_awal',
@@ -544,12 +546,20 @@ export function downloadMonthlyReportCSV(
     tx.id,
     formatTimestamp(tx.createdAt),
     tx.billingMonth,
-    tx.type === 'income' ? 'Penerimaan' : 'Pengeluaran',
+    tx.category === 'pindah_buku'
+      ? 'Pindah Buku'
+      : tx.type === 'income'
+      ? 'Penerimaan'
+      : 'Pengeluaran',
     getCategoryLabel(tx.category),
     `"${getTransactionDisplayTitle(tx).replace(/"/g, '""')}"`,
     `"${(tx.residentName || '').replace(/"/g, '""')}"`,
     `"${(tx.houseBlock || '').replace(/"/g, '""')}"`,
-    `"${getPaymentMethodLabel(tx.paymentMethod)}"`,
+    `"${
+      tx.category === 'pindah_buku'
+        ? getTransactionMethodDisplayLabel(tx)
+        : getPaymentMethodLabel(tx.paymentMethod)
+    }"`,
     String(tx.amount),
     (() => {
       const baseStatus =
@@ -1246,15 +1256,15 @@ export function buildFinancialAccountMetaFromRecord(
       label,
       shortLabel: label,
       kind: 'receivable',
-      kindBadge: 'Pinjaman',
-      description: 'Pinjaman diberikan & pelunasan cicilan masuk',
-      incomeLabel: 'Pelunasan Masuk',
-      expenseLabel: 'Pinjaman Keluar',
-      balanceLabel: `Saldo ${label}`,
-      incomeHint: `Penerimaan mencatat cicilan atau pelunasan ${label} masuk (mengurangi sisa ${label}).`,
-      expenseHint: `Pengeluaran mencatat pemberian ${label} baru (menambah sisa ${label}).`,
-      titlePlaceholderIncome: `Pelunasan cicilan ${label}`,
-      titlePlaceholderExpense: `Pemberian dana ${label}`,
+      kindBadge: 'Aset Piutang',
+      description: 'Pinjaman dana RT ke pihak ke-3 (tercatat sebagai aset piutang RT)',
+      incomeLabel: 'Pengembalian',
+      expenseLabel: 'Disalurkan',
+      balanceLabel: `Saldo ${label} (Aset RT)`,
+      incomeHint: `Mencatat cicilan atau pelunasan ${label} masuk (mengurangi sisa piutang ${label}).`,
+      expenseHint: `Mencatat pemberian ${label} ke pihak ke-3 (menambah saldo aset piutang ${label}).`,
+      titlePlaceholderIncome: `Pengembalian / pelunasan ${label}`,
+      titlePlaceholderExpense: `Pemberian ${label} ke pihak ke-3`,
       isSystemDefault: record.isSystemDefault || record.id === 'pinjaman',
     };
   }
@@ -1597,6 +1607,295 @@ export function getTransactionPaymentMethodLabel(
   return 'Tunai';
 }
 
+export type PaymentChannel = 'tunai' | 'transfer';
+
+export interface SingleTransferDetails {
+  fromAccount: TransferAccountId;
+  toAccount: TransferAccountId;
+  fromChannel: PaymentChannel;
+  toChannel: PaymentChannel;
+  fromType: 'income' | 'expense';
+  toType: 'income' | 'expense';
+  fromDelta: number;
+  toDelta: number;
+}
+
+export function getTransactionPaymentChannel(
+  tx: Pick<KasTransaction, 'paymentMethod' | 'notes'>
+): PaymentChannel {
+  return getTransactionPaymentMethodLabel(tx) === 'Transfer' ? 'transfer' : 'tunai';
+}
+
+export function getSingleTransferDetails(
+  tx: Pick<
+    KasTransaction,
+    | 'amount'
+    | 'paymentMethod'
+    | 'notes'
+    | 'transferFromAccount'
+    | 'transferToAccount'
+    | 'transferFromChannel'
+    | 'transferToChannel'
+  >
+): SingleTransferDetails | null {
+  if (!tx.transferFromAccount || !tx.transferToAccount) return null;
+  const fromAccount = normalizeTransferAccount(tx.transferFromAccount);
+  const toAccount = normalizeTransferAccount(tx.transferToAccount);
+  const fallbackChannel = getTransactionPaymentChannel(tx);
+  const fromChannel: PaymentChannel = tx.transferFromChannel || fallbackChannel;
+  const toChannel: PaymentChannel = tx.transferToChannel || fromChannel;
+  const amt = Math.max(0, Number(tx.amount) || 0);
+  const specs = getTransferLegSpecs(fromAccount, toAccount, amt, {
+    fromChannel: fromAccount === 'keu_rt' ? fromChannel : undefined,
+    toChannel: toAccount === 'keu_rt' ? toChannel : undefined,
+  });
+  return {
+    fromAccount,
+    toAccount,
+    fromChannel,
+    toChannel,
+    fromType: specs.fromType,
+    toType: specs.toType,
+    fromDelta: specs.fromDelta,
+    toDelta: specs.toDelta,
+  };
+}
+
+export function getTransactionMethodDisplayLabel(
+  tx: Pick<
+    KasTransaction,
+    | 'amount'
+    | 'paymentMethod'
+    | 'notes'
+    | 'transferFromAccount'
+    | 'transferToAccount'
+    | 'transferFromChannel'
+    | 'transferToChannel'
+  >
+): string {
+  const single = getSingleTransferDetails(tx);
+  if (single) {
+    if (single.fromChannel !== single.toChannel) {
+      return single.fromChannel === 'transfer' ? 'Bank → Tunai' : 'Tunai → Bank';
+    }
+    return single.fromChannel === 'transfer' ? 'Transfer' : 'Tunai';
+  }
+  return getTransactionPaymentMethodLabel(tx);
+}
+
+export interface AccountMethodBalanceBreakdown {
+  accountId: TransferAccountId;
+  accountLabel: string;
+  accountKind: FinancialAccountKind | 'coordinator';
+  totalBalance: number;
+  tunaiBalance: number;
+  transferBalance: number;
+}
+
+export function getAccountMethodBalanceBreakdown(
+  transactions: KasTransaction[],
+  accountId: TransferAccountId,
+  options?: {
+    excludeTxIds?: string[];
+    accountsOverride?: FinancialAccountRecord[];
+    activitiesOverride?: ActivityRecord[];
+  }
+): AccountMethodBalanceBreakdown {
+  if (options?.accountsOverride || options?.activitiesOverride) {
+    syncDynamicAccountsRegistry(options.accountsOverride, options.activitiesOverride);
+  }
+  const normalizedTarget = normalizeTransferAccount(accountId);
+  const meta = getTransferAccountMeta(normalizedTarget);
+  const excludeSet = options?.excludeTxIds?.length ? new Set(options.excludeTxIds) : null;
+
+  let totalBalance = 0;
+  let tunaiBalance = 0;
+  let transferBalance = 0;
+
+  for (const tx of transactions) {
+    if (tx.status !== 'approved' && tx.status !== 'kurang_bayar') continue;
+    if (excludeSet && excludeSet.has(tx.id)) continue;
+
+    const singleTransfer = getSingleTransferDetails(tx);
+    if (singleTransfer) {
+      if (singleTransfer.fromAccount === normalizedTarget) {
+        totalBalance += singleTransfer.fromDelta;
+        if (singleTransfer.fromChannel === 'transfer') {
+          transferBalance += singleTransfer.fromDelta;
+        } else {
+          tunaiBalance += singleTransfer.fromDelta;
+        }
+      }
+      if (singleTransfer.toAccount === normalizedTarget) {
+        totalBalance += singleTransfer.toDelta;
+        if (singleTransfer.toChannel === 'transfer') {
+          transferBalance += singleTransfer.toDelta;
+        } else {
+          tunaiBalance += singleTransfer.toDelta;
+        }
+      }
+      continue;
+    }
+
+    if (normalizeTransferAccount(tx.paymentMethod) !== normalizedTarget) continue;
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    const delta = getAccountBalanceDelta(normalizedTarget, tx.type, amt);
+    totalBalance += delta;
+    if (getTransactionPaymentChannel(tx) === 'transfer') {
+      transferBalance += delta;
+    } else {
+      tunaiBalance += delta;
+    }
+  }
+
+  return {
+    accountId: normalizedTarget,
+    accountLabel: meta.label,
+    accountKind: meta.kind,
+    totalBalance,
+    tunaiBalance,
+    transferBalance,
+  };
+}
+
+export interface SourceBalanceCheckResult {
+  sufficient: boolean;
+  enforced: boolean;
+  perMethodEnforced: boolean;
+  accountId: TransferAccountId;
+  accountLabel: string;
+  channel: PaymentChannel;
+  channelLabel: 'Tunai' | 'Transfer';
+  availableMethodBalance: number;
+  availableTotalBalance: number;
+  requiredAmount: number;
+  shortfall: number;
+  errorMessage: string | null;
+}
+
+export function validateSourceAccountBalance(params: {
+  transactions: KasTransaction[];
+  sourceAccountId: TransferAccountId;
+  channel: PaymentChannel;
+  amount: number;
+  excludeTxIds?: string[];
+  enforceForDelta?: 'negative' | 'none';
+  accountsOverride?: FinancialAccountRecord[];
+  activitiesOverride?: ActivityRecord[];
+}): SourceBalanceCheckResult {
+  const requiredAmount = Math.max(0, Math.round(Number(params.amount) || 0));
+  const breakdown = getAccountMethodBalanceBreakdown(
+    params.transactions,
+    params.sourceAccountId,
+    {
+      excludeTxIds: params.excludeTxIds,
+      accountsOverride: params.accountsOverride,
+      activitiesOverride: params.activitiesOverride,
+    }
+  );
+  const channelLabel: 'Tunai' | 'Transfer' = params.channel === 'transfer' ? 'Transfer' : 'Tunai';
+  const availableMethodBalance =
+    params.channel === 'transfer' ? breakdown.transferBalance : breakdown.tunaiBalance;
+  const availableTotalBalance = breakdown.totalBalance;
+
+  const isLiquidOrActivity =
+    breakdown.accountKind === 'asset' || breakdown.accountKind === 'coordinator';
+  const isDeltaReducing = params.enforceForDelta !== 'none';
+  const perMethodEnforced = isLiquidOrActivity && isDeltaReducing;
+  const enforced = perMethodEnforced || (params.enforceForDelta === 'negative' && breakdown.accountKind === 'receivable');
+
+  if (!enforced || requiredAmount <= 0) {
+    return {
+      sufficient: true,
+      enforced,
+      perMethodEnforced,
+      accountId: breakdown.accountId,
+      accountLabel: breakdown.accountLabel,
+      channel: params.channel,
+      channelLabel,
+      availableMethodBalance,
+      availableTotalBalance,
+      requiredAmount,
+      shortfall: 0,
+      errorMessage: null,
+    };
+  }
+
+  if (perMethodEnforced) {
+    if (availableMethodBalance < requiredAmount) {
+      const shortfall = requiredAmount - availableMethodBalance;
+      return {
+        sufficient: false,
+        enforced: true,
+        perMethodEnforced: true,
+        accountId: breakdown.accountId,
+        accountLabel: breakdown.accountLabel,
+        channel: params.channel,
+        channelLabel,
+        availableMethodBalance,
+        availableTotalBalance,
+        requiredAmount,
+        shortfall,
+        errorMessage: `Saldo ${breakdown.accountLabel} (${channelLabel}) tidak mencukupi. Tersedia ${formatRupiah(
+          availableMethodBalance
+        )}, dibutuhkan ${formatRupiah(requiredAmount)} (kurang ${formatRupiah(shortfall)}).`,
+      };
+    }
+    if (availableTotalBalance < requiredAmount) {
+      const shortfall = requiredAmount - availableTotalBalance;
+      return {
+        sufficient: false,
+        enforced: true,
+        perMethodEnforced: true,
+        accountId: breakdown.accountId,
+        accountLabel: breakdown.accountLabel,
+        channel: params.channel,
+        channelLabel,
+        availableMethodBalance,
+        availableTotalBalance,
+        requiredAmount,
+        shortfall,
+        errorMessage: `Total saldo ${breakdown.accountLabel} tidak mencukupi. Tersedia ${formatRupiah(
+          availableTotalBalance
+        )}, dibutuhkan ${formatRupiah(requiredAmount)} (kurang ${formatRupiah(shortfall)}).`,
+      };
+    }
+  } else if (availableTotalBalance < requiredAmount) {
+    const shortfall = requiredAmount - availableTotalBalance;
+    return {
+      sufficient: false,
+      enforced: true,
+      perMethodEnforced: false,
+      accountId: breakdown.accountId,
+      accountLabel: breakdown.accountLabel,
+      channel: params.channel,
+      channelLabel,
+      availableMethodBalance,
+      availableTotalBalance,
+      requiredAmount,
+      shortfall,
+      errorMessage: `Saldo ${breakdown.accountLabel} tidak mencukupi. Tersedia ${formatRupiah(
+        availableTotalBalance
+      )}, dibutuhkan ${formatRupiah(requiredAmount)} (kurang ${formatRupiah(shortfall)}).`,
+    };
+  }
+
+  return {
+    sufficient: true,
+    enforced,
+    perMethodEnforced,
+    accountId: breakdown.accountId,
+    accountLabel: breakdown.accountLabel,
+    channel: params.channel,
+    channelLabel,
+    availableMethodBalance,
+    availableTotalBalance,
+    requiredAmount,
+    shortfall: 0,
+    errorMessage: null,
+  };
+}
+
 export function getDefaultCategoryForAccount(
   account: TransferAccountId,
   type: 'income' | 'expense'
@@ -1669,6 +1968,7 @@ export function computeFinancialAccountSummaries(
   hasCoordinatorActivity: boolean;
   liquidCashTotal: number;
   totalReceivable: number;
+  totalAssets: number;
   totalLiability: number;
   hasNonCashActivity: boolean;
 } {
@@ -1695,35 +1995,57 @@ export function computeFinancialAccountSummaries(
     coordinatorTotals[meta.id] = { income: 0, expense: 0, openingBalance: 0, txCount: 0 };
   }
 
-  for (const tx of transactions) {
-    if (tx.status !== 'approved' && tx.status !== 'kurang_bayar') continue;
-    const amt = Math.max(0, Number(tx.amount) || 0);
-    const coordId = normalizeCoordinatorAccountId(tx.paymentMethod);
+  const applyAccountLeg = (
+    rawAccount: TransferAccountId,
+    legType: 'income' | 'expense',
+    amt: number,
+    isOpening: boolean,
+    incrementCount: boolean
+  ) => {
+    const coordId = normalizeCoordinatorAccountId(rawAccount);
     if (coordId && coordinatorTotals[coordId]) {
-      coordinatorTotals[coordId].txCount += 1;
-      if (tx.type === 'income') {
+      if (incrementCount) coordinatorTotals[coordId].txCount += 1;
+      if (legType === 'income') {
         coordinatorTotals[coordId].income += amt;
       } else {
         coordinatorTotals[coordId].expense += amt;
       }
-      if (isOpeningBalanceTransaction(tx)) {
-        coordinatorTotals[coordId].openingBalance += tx.type === 'income' ? amt : -amt;
+      if (isOpening) {
+        coordinatorTotals[coordId].openingBalance += legType === 'income' ? amt : -amt;
       }
-      continue;
+      return;
     }
-    const accId = normalizeFinancialAccount(tx.paymentMethod);
+    const accId = normalizeFinancialAccount(rawAccount);
     if (!totals[accId]) {
       totals[accId] = { income: 0, expense: 0, openingBalance: 0, txCount: 0 };
     }
-    totals[accId].txCount += 1;
-    if (tx.type === 'income') {
+    if (incrementCount) totals[accId].txCount += 1;
+    if (legType === 'income') {
       totals[accId].income += amt;
     } else {
       totals[accId].expense += amt;
     }
-    if (isOpeningBalanceTransaction(tx)) {
-      totals[accId].openingBalance += getAccountBalanceDelta(accId, tx.type, amt);
+    if (isOpening) {
+      totals[accId].openingBalance += getAccountBalanceDelta(accId, legType, amt);
     }
+  };
+
+  for (const tx of transactions) {
+    if (tx.status !== 'approved' && tx.status !== 'kurang_bayar') continue;
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    const singleTransfer = getSingleTransferDetails(tx);
+    if (singleTransfer) {
+      applyAccountLeg(singleTransfer.fromAccount, singleTransfer.fromType, amt, false, true);
+      applyAccountLeg(
+        singleTransfer.toAccount,
+        singleTransfer.toType,
+        amt,
+        false,
+        singleTransfer.toAccount !== singleTransfer.fromAccount
+      );
+      continue;
+    }
+    applyAccountLeg(tx.paymentMethod, tx.type, amt, isOpeningBalanceTransaction(tx), true);
   }
 
   const accounts: FinancialAccountSummary[] = coreMetas.map((meta) => {
@@ -1793,6 +2115,7 @@ export function computeFinancialAccountSummaries(
   const totalReceivable = accounts
     .filter((a) => a.meta.kind === 'receivable')
     .reduce((sum, a) => sum + a.balance, 0);
+  const totalAssets = liquidCashTotal + totalReceivable;
   const totalLiability = accounts
     .filter((a) => a.meta.kind === 'liability' || a.meta.kind === 'credit')
     .reduce((sum, a) => sum + a.balance, 0);
@@ -1811,13 +2134,18 @@ export function computeFinancialAccountSummaries(
     hasCoordinatorActivity,
     liquidCashTotal,
     totalReceivable,
+    totalAssets,
     totalLiability,
     hasNonCashActivity,
   };
 }
 
 export function isInternalTransferCategory(category?: string | null): boolean {
-  return category === 'pindah_buku_masuk' || category === 'pindah_buku_keluar';
+  return (
+    category === 'pindah_buku' ||
+    category === 'pindah_buku_masuk' ||
+    category === 'pindah_buku_keluar'
+  );
 }
 
 export function getAccountBalanceDelta(
@@ -1836,7 +2164,11 @@ export function getAccountBalanceDelta(
 export function getTransferLegSpecs(
   fromAccount: TransferAccountId,
   toAccount: TransferAccountId,
-  amount: number
+  amount: number,
+  options?: {
+    fromChannel?: PaymentChannel;
+    toChannel?: PaymentChannel;
+  }
 ): {
   fromType: 'income' | 'expense';
   toType: 'income' | 'expense';
@@ -1850,8 +2182,18 @@ export function getTransferLegSpecs(
 } {
   const fromMeta = getTransferAccountMeta(fromAccount);
   const toMeta = getTransferAccountMeta(toAccount);
-  const fromShortLabel = fromMeta.shortLabel;
-  const toShortLabel = toMeta.shortLabel;
+  const fromShortLabel =
+    fromAccount === 'keu_rt' && options?.fromChannel
+      ? options.fromChannel === 'transfer'
+        ? 'Keu. RT (Bank)'
+        : 'Keu. RT (Tunai)'
+      : fromMeta.shortLabel;
+  const toShortLabel =
+    toAccount === 'keu_rt' && options?.toChannel
+      ? options.toChannel === 'transfer'
+        ? 'Keu. RT (Bank)'
+        : 'Keu. RT (Tunai)'
+      : toMeta.shortLabel;
 
   // Source leg: dana/nilai keluar dari akun sumber
   const fromType: 'income' | 'expense' =
@@ -1867,7 +2209,12 @@ export function getTransferLegSpecs(
 
   const fromDelta = getAccountBalanceDelta(fromAccount, fromType, amount);
   const toDelta = getAccountBalanceDelta(toAccount, toType, amount);
-  const defaultTitle = `Pindah Buku: ${fromShortLabel} → ${toShortLabel}`;
+  const defaultTitle =
+    toMeta.kind === 'receivable'
+      ? `Pemberian Pinjaman: ${fromShortLabel} → ${toShortLabel}`
+      : fromMeta.kind === 'receivable'
+      ? `Pengembalian Pinjaman: ${fromShortLabel} → ${toShortLabel}`
+      : `Pindah Buku: ${fromShortLabel} → ${toShortLabel}`;
   const sourceDefaultTitle =
     fromType === 'income'
       ? `Penerimaan ${fromShortLabel} (Pindah Buku → ${toShortLabel})`
