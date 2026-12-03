@@ -84,6 +84,15 @@ export const IndonesianDateTimePicker: React.FC<IndonesianDateTimePickerProps> =
     }
   };
 
+  const selectAllInputText = (input: HTMLInputElement) => {
+    input.select();
+    try {
+      input.setSelectionRange(0, input.value.length);
+    } catch {
+      // Ignore if selection range is unsupported
+    }
+  };
+
   const handlePickDay = (day: number) => {
     const next: ParsedCalendarDate = {
       year: calendarCursor.year,
@@ -166,6 +175,9 @@ export const IndonesianDateTimePicker: React.FC<IndonesianDateTimePickerProps> =
             <input
               type="text"
               value={dateText}
+              onFocus={(e) => selectAllInputText(e.currentTarget)}
+              onMouseUp={(e) => e.preventDefault()}
+              onClick={(e) => selectAllInputText(e.currentTarget)}
               onChange={(e) => {
                 const val = e.target.value;
                 onDateTextChange(val, parseIndonesianDateInput(val));
@@ -215,6 +227,9 @@ export const IndonesianDateTimePicker: React.FC<IndonesianDateTimePickerProps> =
               type="text"
               inputMode="numeric"
               value={timeText}
+              onFocus={(e) => selectAllInputText(e.currentTarget)}
+              onMouseUp={(e) => e.preventDefault()}
+              onClick={(e) => selectAllInputText(e.currentTarget)}
               onChange={(e) => {
                 const val = e.target.value;
                 onTimeTextChange(val, parseTime24hInput(val));

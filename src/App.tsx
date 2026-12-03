@@ -2970,6 +2970,247 @@ export default function App() {
     }
   };
 
+  const handleUpdateAdminSplitGroup = async (
+    originalTxs: KasTransaction[],
+    updatedItems: Array<{
+      existingTxId?: string;
+      category: TransactionCategory;
+      title: string;
+      amount: number;
+      billingMonth: string;
+      paymentMethod: PaymentMethod;
+      proofImageData?: string;
+      notes: string;
+      residentUid?: string;
+      residentName?: string;
+      houseBlock?: string;
+      familyStatus?: FamilyStatus;
+      periodMonths?: number;
+      transactionDateIso?: string;
+    }>
+  ) => {
+    if (!currentUser || !profile || updatedItems.length === 0) return;
+    if (!rbac.canManageKasIncomeAndVerify) {
+      throw new Error('Jabatan Anda tidak memiliki kewenangan mengubah penerimaan pisah.');
+    }
+    const conn = requireActiveSheet();
+    if (!conn || !sheetInfo) return;
+
+    isMutatingRef.current = true;
+    try {
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const originalById = new Map(originalTxs.map((t) => [t.id, t]));
+      const originalIdSet = new Set(originalTxs.map((t) => t.id));
+      const keptExistingIds = new Set(
+        updatedItems.map((it) => it.existingTxId).filter((id): id is string => Boolean(id))
+      );
+      const removedIds = originalTxs
+        .map((t) => t.id)
+        .filter((id) => !keptExistingIds.has(id));
+
+      const baseOriginalCreatedMs = (() => {
+        for (const orig of originalTxs) {
+          if (typeof orig.createdAt === 'string' && !Number.isNaN(Date.parse(orig.createdAt))) {
+            return Date.parse(orig.createdAt);
+          }
+        }
+        return nowMs;
+      })();
+
+      let runningTxs = transactions.filter((t) => !originalIdSet.has(t.id));
+      const txsToUpsert: KasTransaction[] = [];
+      const txsToAppend: KasTransaction[] = [];
+      const extraTxUpdatesMap = new Map<string, KasTransaction>();
+      const userUpdatesMap = new Map<string, ResidentPublic>();
+
+      for (let i = 0; i < updatedItems.length; i += 1) {
+        const data = updatedItems[i];
+        const existing = data.existingTxId ? originalById.get(data.existingTxId) : undefined;
+        const requestedDateMs =
+          rbac.canManageFinanceConfig && data.transactionDateIso
+            ? Date.parse(data.transactionDateIso)
+            : NaN;
+        const resolvedCreatedAt = Number.isFinite(requestedDateMs)
+          ? new Date(requestedDateMs + i * 10).toISOString()
+          : typeof existing?.createdAt === 'string' && existing.createdAt
+          ? existing.createdAt
+          : new Date(baseOriginalCreatedMs + i * 10).toISOString();
+
+        const targetResident = data.residentUid
+          ? residents.find(
+              (r) =>
+                r.uid === data.residentUid || (r.registryId && r.registryId === data.residentUid)
+            )
+          : undefined;
+        const effectiveResidentUid =
+          targetResident?.uid || data.residentUid || existing?.residentUid || currentUser.uid;
+        const effectiveResidentName = (
+          targetResident?.displayName ||
+          data.residentName ||
+          existing?.residentName ||
+          profile.displayName
+        ).slice(0, 80);
+        const effectiveHouseBlock = (
+          targetResident?.houseBlock ||
+          data.houseBlock ||
+          existing?.houseBlock ||
+          profile.houseBlock
+        ).slice(0, 30);
+
+        const isDuesPayment =
+          isResidentDuesCategory(data.category) && Boolean(effectiveResidentUid);
+
+        const effectiveResident: ResidentPublic = targetResident || {
+          uid: effectiveResidentUid,
+          registryId: data.residentUid,
+          displayName: effectiveResidentName,
+          houseBlock: effectiveHouseBlock,
+          residentStatus: 'tetap',
+          familyStatus: data.familyStatus || existing?.familyStatus || 'umum',
+          elderlyMode: false,
+          communityId: 'warga_rt',
+        };
+
+        const effectiveFamilyStatus = isDuesPayment
+          ? data.familyStatus ||
+            getResidentFamilyStatusForMonth(effectiveResident, data.billingMonth, runningTxs)
+          : data.familyStatus || existing?.familyStatus;
+
+        const baseTx: KasTransaction = {
+          ...(existing || {}),
+          id: existing ? existing.id : generateRecordId('tx'),
+          type: 'income',
+          category: data.category || 'iuran_rt',
+          title: data.title.slice(0, 120),
+          amount: Math.max(0, Math.round(Number(data.amount) || 0)),
+          billingMonth: data.billingMonth,
+          residentUid: effectiveResidentUid,
+          residentName: effectiveResidentName,
+          houseBlock: effectiveHouseBlock,
+          familyStatus: effectiveFamilyStatus,
+          paymentMethod: data.paymentMethod,
+          proofImageData:
+            data.proofImageData !== undefined ? data.proofImageData : existing?.proofImageData || '',
+          status: existing?.status === 'pending' ? 'pending' : 'approved',
+          verifiedBy: existing?.verifiedBy || currentUser.uid,
+          rejectionReason: existing?.rejectionReason || '',
+          notes: data.notes.slice(0, 300),
+          communityId: existing?.communityId || 'warga_rt',
+          createdByUid: existing?.createdByUid || currentUser.uid,
+          createdAt: resolvedCreatedAt,
+          updatedAt: nowIso,
+        };
+
+        let finalTx = baseTx;
+        if (isDuesPayment && baseTx.status !== 'pending') {
+          const simulatedTxs = [...runningTxs, baseTx];
+          const ledgerAfter = calculateResidentLedger(
+            effectiveResident,
+            simulatedTxs,
+            data.billingMonth
+          );
+          const isUnderpaid = ledgerAfter.status === 'kurang_bayar';
+          finalTx = {
+            ...baseTx,
+            status: isUnderpaid ? 'kurang_bayar' : 'approved',
+          };
+
+          if (!isUnderpaid) {
+            const priorUnderpaid = runningTxs.filter(
+              (t) =>
+                t.id !== finalTx.id &&
+                isTransactionForResident(t, effectiveResident) &&
+                t.type === 'income' &&
+                isResidentDuesCategory(t.category) &&
+                t.billingMonth === data.billingMonth &&
+                t.status === 'kurang_bayar'
+            );
+            for (const prevTx of priorUnderpaid) {
+              const upgraded: KasTransaction = {
+                ...prevTx,
+                status: 'approved',
+                verifiedBy: currentUser.uid,
+                updatedAt: nowIso,
+              };
+              extraTxUpdatesMap.set(prevTx.id, upgraded);
+              runningTxs = runningTxs.map((t) => (t.id === prevTx.id ? upgraded : t));
+            }
+          }
+
+          const coverageAfter = getResidentPaidMonthsCoverage(
+            effectiveResident,
+            [...runningTxs, finalTx],
+            data.billingMonth
+          );
+          if (!isUnderpaid && targetResident) {
+            const existingProfile = userUpdatesMap.get(targetResident.uid) || targetResident;
+            const nextPaidMonth = coverageAfter.streakEndMonth || data.billingMonth;
+            const latestPaidMonth =
+              existingProfile.lastPaidMonth && existingProfile.lastPaidMonth > nextPaidMonth
+                ? existingProfile.lastPaidMonth
+                : nextPaidMonth;
+            userUpdatesMap.set(targetResident.uid, {
+              ...existingProfile,
+              lastPaidMonth: latestPaidMonth,
+              updatedAt: nowIso,
+            });
+          }
+        }
+
+        runningTxs = [...runningTxs, finalTx];
+        if (existing) {
+          txsToUpsert.push(finalTx);
+        } else {
+          txsToAppend.push(finalTx);
+        }
+      }
+
+      if (removedIds.length > 0) {
+        await deleteSheetRowsByKey(conn, SHEET_TABS.TRANSACTIONS, removedIds);
+      }
+      const allUpserts = [...txsToUpsert, ...Array.from(extraTxUpdatesMap.values())];
+      if (allUpserts.length > 0) {
+        await upsertSheetRowsByKey(
+          conn,
+          SHEET_TABS.TRANSACTIONS,
+          allUpserts.map(transactionToRow)
+        );
+      }
+      if (txsToAppend.length > 0) {
+        await appendSheetRows(
+          conn,
+          SHEET_TABS.TRANSACTIONS,
+          txsToAppend.map(transactionToRow)
+        );
+      }
+      if (userUpdatesMap.size > 0) {
+        await upsertSheetRowsByKey(
+          conn,
+          SHEET_TABS.USERS,
+          Array.from(userUpdatesMap.values()).map(userProfileToRow)
+        );
+      }
+
+      await refreshSpreadsheetData(conn, true);
+      const totalAmount = updatedItems.reduce((sum, it) => sum + Number(it.amount || 0), 0);
+      const first = updatedItems[0];
+      showToast(
+        updatedItems.length > 1
+          ? `Penerimaan Pisah (${updatedItems.length} Kategori) Diperbarui`
+          : 'Penerimaan Diperbarui',
+        first.residentName
+          ? `${first.residentName} · ${getPaymentMethodLabel(first.paymentMethod)} · ${formatRupiah(totalAmount)}`
+          : `${getPaymentMethodLabel(first.paymentMethod)} · ${formatRupiah(totalAmount)}`
+      );
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
+      else throw err;
+    } finally {
+      isMutatingRef.current = false;
+    }
+  };
+
   const handleAdminTransferAccounts = async (data: {
     fromAccount: TransferAccountId;
     toAccount: TransferAccountId;
@@ -3118,7 +3359,11 @@ export default function App() {
   const handleAdminSetOpeningBalance = async (data: {
     accountId: TransferAccountId;
     amount: number;
+    tunaiAmount?: number;
+    transferAmount?: number;
+    paymentMethod?: 'tunai' | 'transfer';
     notes: string;
+    transactionDateIso?: string;
   }) => {
     if (!currentUser || !profile) return;
     if (!rbac.canManageFinanceConfig) {
@@ -3129,14 +3374,145 @@ export default function App() {
     const conn = requireActiveSheet();
     if (!conn || !sheetInfo) return;
 
-    const cleanAmount = Math.max(0, Math.round(Number(data.amount) || 0));
-    const recordId = getOpeningBalanceRecordId(data.accountId);
     const meta = getTransferAccountMeta(data.accountId);
     const txType: 'income' | 'expense' =
       meta.kind === 'receivable' || meta.kind === 'credit' ? 'expense' : 'income';
+    const nowIso = new Date().toISOString();
+    const customDateObj =
+      data.transactionDateIso && !Number.isNaN(Date.parse(data.transactionDateIso))
+        ? new Date(data.transactionDateIso)
+        : null;
+    const customCreatedAtIso = customDateObj ? customDateObj.toISOString() : null;
+    const customBillingMonth = customDateObj
+      ? `${customDateObj.getFullYear()}-${String(customDateObj.getMonth() + 1).padStart(2, '0')}`
+      : null;
 
     isMutatingRef.current = true;
     try {
+      if (
+        data.accountId === 'keu_rt' &&
+        (data.tunaiAmount !== undefined || data.transferAmount !== undefined)
+      ) {
+        const cleanTunai = Math.max(0, Math.round(Number(data.tunaiAmount) || 0));
+        const cleanTransfer = Math.max(0, Math.round(Number(data.transferAmount) || 0));
+        const legacyId = getOpeningBalanceRecordId('keu_rt');
+        const tunaiId = getOpeningBalanceRecordId('keu_rt', 'tunai');
+        const bankId = getOpeningBalanceRecordId('keu_rt', 'transfer');
+
+        const existingLegacy = transactions.find((t) => t.id === legacyId);
+        const existingTunai = transactions.find((t) => t.id === tunaiId);
+        const existingBank = transactions.find((t) => t.id === bankId);
+        const fallbackCreatedAt =
+          (typeof existingTunai?.createdAt === 'string' && existingTunai.createdAt) ||
+          (typeof existingBank?.createdAt === 'string' && existingBank.createdAt) ||
+          (typeof existingLegacy?.createdAt === 'string' && existingLegacy.createdAt) ||
+          nowIso;
+        const fallbackBillingMonth =
+          existingTunai?.billingMonth ||
+          existingBank?.billingMonth ||
+          existingLegacy?.billingMonth ||
+          getCurrentYearMonth();
+
+        const toUpsert: KasTransaction[] = [];
+        const toDeleteIds: string[] = [];
+
+        // Selalu bersihkan record tunggal lama agar tidak terjadi penghitungan ganda
+        if (existingLegacy) {
+          toDeleteIds.push(legacyId);
+        }
+
+        const cleanNotes = data.notes.trim();
+        if (cleanTunai > 0) {
+          toUpsert.push({
+            id: tunaiId,
+            type: 'income',
+            category: 'saldo_awal',
+            title: `Saldo Awal · ${meta.label} (Tunai)`,
+            amount: cleanTunai,
+            billingMonth: customBillingMonth || existingTunai?.billingMonth || fallbackBillingMonth,
+            residentUid: currentUser.uid,
+            residentName: profile.displayName.slice(0, 80),
+            houseBlock: profile.houseBlock.slice(0, 30),
+            paymentMethod: 'tunai',
+            proofImageData: '',
+            status: 'approved',
+            verifiedBy: currentUser.uid,
+            rejectionReason: '',
+            notes: (cleanNotes || `Saldo awal ${meta.label} Tunai`).slice(0, 300),
+            communityId: 'warga_rt',
+            createdByUid: currentUser.uid,
+            createdAt:
+              customCreatedAtIso ||
+              (typeof existingTunai?.createdAt === 'string' && existingTunai.createdAt
+                ? existingTunai.createdAt
+                : fallbackCreatedAt),
+            updatedAt: nowIso,
+          });
+        } else if (existingTunai) {
+          toDeleteIds.push(tunaiId);
+        }
+
+        if (cleanTransfer > 0) {
+          toUpsert.push({
+            id: bankId,
+            type: 'income',
+            category: 'saldo_awal',
+            title: `Saldo Awal · ${meta.label} (Bank)`,
+            amount: cleanTransfer,
+            billingMonth: customBillingMonth || existingBank?.billingMonth || fallbackBillingMonth,
+            residentUid: currentUser.uid,
+            residentName: profile.displayName.slice(0, 80),
+            houseBlock: profile.houseBlock.slice(0, 30),
+            paymentMethod: 'transfer',
+            proofImageData: '',
+            status: 'approved',
+            verifiedBy: currentUser.uid,
+            rejectionReason: '',
+            notes: (cleanNotes || `Saldo awal ${meta.label} Bank / Transfer`).slice(0, 300),
+            communityId: 'warga_rt',
+            createdByUid: currentUser.uid,
+            createdAt:
+              customCreatedAtIso ||
+              (typeof existingBank?.createdAt === 'string' && existingBank.createdAt
+                ? existingBank.createdAt
+                : fallbackCreatedAt),
+            updatedAt: nowIso,
+          });
+        } else if (existingBank) {
+          toDeleteIds.push(bankId);
+        }
+
+        if (toDeleteIds.length > 0) {
+          await deleteSheetRowsByKey(conn, SHEET_TABS.TRANSACTIONS, toDeleteIds);
+        }
+        if (toUpsert.length > 0) {
+          await upsertSheetRowsByKey(
+            conn,
+            SHEET_TABS.TRANSACTIONS,
+            toUpsert.map((tx) => transactionToRow(tx))
+          );
+        }
+
+        const affectedIds = new Set([legacyId, tunaiId, bankId]);
+        setTransactions((prev) =>
+          sortByCreatedAtDesc([...toUpsert, ...prev.filter((t) => !affectedIds.has(t.id))])
+        );
+        await refreshSpreadsheetData(conn, true);
+
+        const totalNew = cleanTunai + cleanTransfer;
+        if (totalNew <= 0) {
+          showToast('Saldo Awal Diperbarui', `${meta.label} diatur ke ${formatRupiah(0)}`);
+        } else {
+          showToast(
+            'Saldo Awal Disimpan',
+            `${meta.label} · Tunai ${formatRupiah(cleanTunai)} · Bank ${formatRupiah(cleanTransfer)}`
+          );
+        }
+        return;
+      }
+
+      const cleanAmount = Math.max(0, Math.round(Number(data.amount) || 0));
+      const recordId = getOpeningBalanceRecordId(data.accountId);
       if (cleanAmount <= 0) {
         await deleteSheetRowsByKey(conn, SHEET_TABS.TRANSACTIONS, [recordId]);
         setTransactions((prev) => prev.filter((t) => t.id !== recordId));
@@ -3144,14 +3520,22 @@ export default function App() {
         showToast('Saldo Awal Diperbarui', `${meta.label} diatur ke ${formatRupiah(0)}`);
       } else {
         const existing = transactions.find((t) => t.id === recordId);
-        const nowIso = new Date().toISOString();
+        const channel: 'tunai' | 'transfer' = data.paymentMethod === 'transfer' ? 'transfer' : 'tunai';
+        const methodTag = `Metode: ${channel === 'transfer' ? 'Transfer' : 'Tunai'}`;
+        const strippedNotes = data.notes
+          .trim()
+          .replace(/\s*\(?\s*Metode:\s*(Transfer|Tunai)\s*\)?$/i, '')
+          .trim();
+        const baseNotes = strippedNotes || `Saldo awal akun ${meta.label}`;
+        const finalNotes = `${baseNotes} (${methodTag})`.slice(0, 300);
+
         const openingTx: KasTransaction = {
           id: recordId,
           type: txType,
           category: 'saldo_awal',
           title: `Saldo Awal · ${meta.label}`,
           amount: cleanAmount,
-          billingMonth: existing?.billingMonth || getCurrentYearMonth(),
+          billingMonth: customBillingMonth || existing?.billingMonth || getCurrentYearMonth(),
           residentUid: currentUser.uid,
           residentName: profile.displayName.slice(0, 80),
           houseBlock: profile.houseBlock.slice(0, 30),
@@ -3160,13 +3544,14 @@ export default function App() {
           status: 'approved',
           verifiedBy: currentUser.uid,
           rejectionReason: '',
-          notes: (data.notes.trim() || `Saldo awal akun ${meta.label}`).slice(0, 300),
+          notes: finalNotes,
           communityId: 'warga_rt',
           createdByUid: currentUser.uid,
           createdAt:
-            typeof existing?.createdAt === 'string' && existing.createdAt
+            customCreatedAtIso ||
+            (typeof existing?.createdAt === 'string' && existing.createdAt
               ? existing.createdAt
-              : nowIso,
+              : nowIso),
           updatedAt: nowIso,
         };
         await upsertSheetRowsByKey(conn, SHEET_TABS.TRANSACTIONS, [
@@ -3176,7 +3561,10 @@ export default function App() {
           sortByCreatedAtDesc([openingTx, ...prev.filter((t) => t.id !== recordId)])
         );
         await refreshSpreadsheetData(conn, true);
-        showToast('Saldo Awal Disimpan', `${meta.label} · ${formatRupiah(cleanAmount)}`);
+        showToast(
+          'Saldo Awal Disimpan',
+          `${meta.label} (${channel === 'transfer' ? 'Transfer' : 'Tunai'}) · ${formatRupiah(cleanAmount)}`
+        );
       }
     } catch (err) {
       if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
@@ -3415,6 +3803,15 @@ export default function App() {
       notes: string;
       proofImageData?: string;
       status?: TransactionStatus;
+      transactionDateIso?: string;
+      residentUid?: string;
+      residentName?: string;
+      houseBlock?: string;
+      familyStatus?: FamilyStatus;
+      transferFromAccount?: TransferAccountId;
+      transferToAccount?: TransferAccountId;
+      transferFromChannel?: 'tunai' | 'transfer';
+      transferToChannel?: 'tunai' | 'transfer';
     }
   ) => {
     if (!currentUser || !profile) return;
@@ -3442,7 +3839,11 @@ export default function App() {
     const lockedSpecialKind =
       isInternalTransferCategory(tx.category) || tx.category === 'saldo_awal';
 
-    const nextType: TransactionType =
+    const hasSingleTransferEdit =
+      tx.category === 'pindah_buku' &&
+      Boolean(updates.transferFromAccount && updates.transferToAccount);
+
+    let nextType: TransactionType =
       isFullKasManager && !lockedSpecialKind ? updates.type : tx.type;
     const nextCategory: TransactionCategory = lockedSpecialKind
       ? tx.category
@@ -3455,11 +3856,67 @@ export default function App() {
       ? 'pending'
       : tx.status;
 
-    const nextPaymentMethod: PaymentMethod =
+    let nextPaymentMethod: PaymentMethod =
       !isFullKasManager && rbac.assignedCoordinatorAccount
         ? rbac.assignedCoordinatorAccount
         : updates.paymentMethod;
+    let nextTransferFromAccount = tx.transferFromAccount;
+    let nextTransferToAccount = tx.transferToAccount;
+    let nextTransferFromChannel = tx.transferFromChannel;
+    let nextTransferToChannel = tx.transferToChannel;
+
+    if (hasSingleTransferEdit && updates.transferFromAccount && updates.transferToAccount) {
+      const fromAcc = updates.transferFromAccount;
+      const toAcc = updates.transferToAccount;
+      const fromCh: 'tunai' | 'transfer' = updates.transferFromChannel || 'tunai';
+      const toCh: 'tunai' | 'transfer' = updates.transferToChannel || fromCh;
+      const isKeuRtInternal = fromAcc === 'keu_rt' && toAcc === 'keu_rt' && fromCh !== toCh;
+      if (fromAcc === toAcc && !isKeuRtInternal) {
+        throw new Error('Akun asal dan akun tujuan pindah buku tidak boleh sama.');
+      }
+      if (
+        rbac.assignedCoordinatorAccount &&
+        !rbac.canManageKasIncomeAndVerify &&
+        (fromAcc !== rbac.assignedCoordinatorAccount || toAcc !== 'keu_rt')
+      ) {
+        throw new Error(
+          'Transaksi Pindah Buku bagi Koordinator hanya dapat dilakukan 1 arah dari akun keuangannya sendiri ke Keu. RT.'
+        );
+      }
+      const specs = getTransferLegSpecs(fromAcc, toAcc, cleanAmount, {
+        fromChannel: fromAcc === 'keu_rt' ? fromCh : undefined,
+        toChannel: toAcc === 'keu_rt' ? toCh : undefined,
+      });
+      nextType = specs.fromType;
+      nextPaymentMethod =
+        fromAcc === 'keu_rt' ? (fromCh === 'transfer' ? 'transfer' : 'tunai') : fromAcc;
+      nextTransferFromAccount = fromAcc;
+      nextTransferToAccount = toAcc;
+      nextTransferFromChannel = fromCh;
+      nextTransferToChannel = toCh;
+    }
+
     const nowIso = new Date().toISOString();
+    const requestedDateMs =
+      rbac.canManageFinanceConfig && updates.transactionDateIso
+        ? Date.parse(updates.transactionDateIso)
+        : NaN;
+    const effectiveCreatedAtIso = Number.isFinite(requestedDateMs)
+      ? new Date(requestedDateMs).toISOString()
+      : tx.createdAt;
+    const effectiveUpdatedAtIso = Number.isFinite(requestedDateMs)
+      ? effectiveCreatedAtIso
+      : nowIso;
+
+    const targetResident =
+      isFullKasManager && updates.residentUid
+        ? residents.find(
+            (r) =>
+              r.uid === updates.residentUid ||
+              (r.registryId && r.registryId === updates.residentUid)
+          )
+        : undefined;
+
     let updatedTx: KasTransaction = {
       ...tx,
       type: nextType,
@@ -3467,14 +3924,33 @@ export default function App() {
       title: cleanTitle,
       amount: cleanAmount,
       billingMonth: cleanMonth,
+      residentUid:
+        isFullKasManager && updates.residentUid
+          ? targetResident?.uid || updates.residentUid
+          : tx.residentUid,
+      residentName:
+        isFullKasManager && (targetResident?.displayName || updates.residentName)
+          ? (targetResident?.displayName || updates.residentName || tx.residentName).slice(0, 80)
+          : tx.residentName,
+      houseBlock:
+        isFullKasManager && (targetResident?.houseBlock || updates.houseBlock)
+          ? (targetResident?.houseBlock || updates.houseBlock || tx.houseBlock).slice(0, 30)
+          : tx.houseBlock,
+      familyStatus:
+        isFullKasManager && updates.familyStatus ? updates.familyStatus : tx.familyStatus,
       paymentMethod: nextPaymentMethod,
+      ...(nextTransferFromAccount ? { transferFromAccount: nextTransferFromAccount } : {}),
+      ...(nextTransferToAccount ? { transferToAccount: nextTransferToAccount } : {}),
+      ...(nextTransferFromChannel ? { transferFromChannel: nextTransferFromChannel } : {}),
+      ...(nextTransferToChannel ? { transferToChannel: nextTransferToChannel } : {}),
       proofImageData:
         updates.proofImageData !== undefined ? updates.proofImageData : tx.proofImageData || '',
       notes: updates.notes.trim().slice(0, 300),
       status: requestedStatus,
       createdByUid: tx.createdByUid || currentUser.uid,
       revisionTag: 'edited',
-      updatedAt: nowIso,
+      createdAt: effectiveCreatedAtIso,
+      updatedAt: effectiveUpdatedAtIso,
     };
 
     const editSingleTransfer = getSingleTransferDetails(updatedTx);
@@ -3728,6 +4204,15 @@ export default function App() {
       notes: string;
       proofImageData?: string;
       status?: TransactionStatus;
+      transactionDateIso?: string;
+      residentUid?: string;
+      residentName?: string;
+      houseBlock?: string;
+      familyStatus?: FamilyStatus;
+      transferFromAccount?: TransferAccountId;
+      transferToAccount?: TransferAccountId;
+      transferFromChannel?: 'tunai' | 'transfer';
+      transferToChannel?: 'tunai' | 'transfer';
     }
   ) => {
     if (!currentUser || !profile) return;
@@ -3752,18 +4237,72 @@ export default function App() {
     const isFullKasManager = rbac.canManageKas && rbac.canManageKasIncomeAndVerify;
     const lockedSpecialKind =
       isInternalTransferCategory(originalTx.category) || originalTx.category === 'saldo_awal';
+    const hasSingleTransferEdit =
+      originalTx.category === 'pindah_buku' &&
+      Boolean(updates.transferFromAccount && updates.transferToAccount);
 
-    const nextType: TransactionType =
+    let nextType: TransactionType =
       isFullKasManager && !lockedSpecialKind ? updates.type : originalTx.type;
     const nextCategory: TransactionCategory = lockedSpecialKind
       ? originalTx.category
       : updates.category;
-    const nextPaymentMethod: PaymentMethod =
+    let nextPaymentMethod: PaymentMethod =
       !isFullKasManager && rbac.assignedCoordinatorAccount
         ? rbac.assignedCoordinatorAccount
         : updates.paymentMethod;
+    let nextTransferFromAccount = originalTx.transferFromAccount;
+    let nextTransferToAccount = originalTx.transferToAccount;
+    let nextTransferFromChannel = originalTx.transferFromChannel;
+    let nextTransferToChannel = originalTx.transferToChannel;
 
-    const nowIso = new Date().toISOString();
+    if (hasSingleTransferEdit && updates.transferFromAccount && updates.transferToAccount) {
+      const fromAcc = updates.transferFromAccount;
+      const toAcc = updates.transferToAccount;
+      const fromCh: 'tunai' | 'transfer' = updates.transferFromChannel || 'tunai';
+      const toCh: 'tunai' | 'transfer' = updates.transferToChannel || fromCh;
+      const isKeuRtInternal = fromAcc === 'keu_rt' && toAcc === 'keu_rt' && fromCh !== toCh;
+      if (fromAcc === toAcc && !isKeuRtInternal) {
+        throw new Error('Akun asal dan akun tujuan pindah buku tidak boleh sama.');
+      }
+      if (
+        rbac.assignedCoordinatorAccount &&
+        !rbac.canManageKasIncomeAndVerify &&
+        (fromAcc !== rbac.assignedCoordinatorAccount || toAcc !== 'keu_rt')
+      ) {
+        throw new Error(
+          'Transaksi Pindah Buku bagi Koordinator hanya dapat dilakukan 1 arah dari akun keuangannya sendiri ke Keu. RT.'
+        );
+      }
+      const specs = getTransferLegSpecs(fromAcc, toAcc, cleanAmount, {
+        fromChannel: fromAcc === 'keu_rt' ? fromCh : undefined,
+        toChannel: toAcc === 'keu_rt' ? toCh : undefined,
+      });
+      nextType = specs.fromType;
+      nextPaymentMethod =
+        fromAcc === 'keu_rt' ? (fromCh === 'transfer' ? 'transfer' : 'tunai') : fromAcc;
+      nextTransferFromAccount = fromAcc;
+      nextTransferToAccount = toAcc;
+      nextTransferFromChannel = fromCh;
+      nextTransferToChannel = toCh;
+    }
+
+    const requestedDateMs =
+      rbac.canManageFinanceConfig && updates.transactionDateIso
+        ? Date.parse(updates.transactionDateIso)
+        : NaN;
+    const nowIso = Number.isFinite(requestedDateMs)
+      ? new Date(requestedDateMs).toISOString()
+      : new Date().toISOString();
+
+    const targetResident =
+      isFullKasManager && updates.residentUid
+        ? residents.find(
+            (r) =>
+              r.uid === updates.residentUid ||
+              (r.registryId && r.registryId === updates.residentUid)
+          )
+        : undefined;
+
     const initialStatus: TransactionStatus = isFullKasManager
       ? updates.status && !isTransactionCancelledOrRejected({ status: updates.status })
         ? updates.status
@@ -3779,10 +4318,30 @@ export default function App() {
       title: cleanTitle,
       amount: cleanAmount,
       billingMonth: cleanMonth,
-      residentUid: originalTx.residentUid || currentUser.uid,
-      residentName: originalTx.residentName || profile.displayName.slice(0, 80),
-      houseBlock: originalTx.houseBlock || profile.houseBlock.slice(0, 30),
-      familyStatus: originalTx.familyStatus,
+      residentUid:
+        isFullKasManager && updates.residentUid
+          ? targetResident?.uid || updates.residentUid
+          : originalTx.residentUid || currentUser.uid,
+      residentName:
+        isFullKasManager && (targetResident?.displayName || updates.residentName)
+          ? (
+              targetResident?.displayName ||
+              updates.residentName ||
+              originalTx.residentName ||
+              profile.displayName
+            ).slice(0, 80)
+          : originalTx.residentName || profile.displayName.slice(0, 80),
+      houseBlock:
+        isFullKasManager && (targetResident?.houseBlock || updates.houseBlock)
+          ? (
+              targetResident?.houseBlock ||
+              updates.houseBlock ||
+              originalTx.houseBlock ||
+              profile.houseBlock
+            ).slice(0, 30)
+          : originalTx.houseBlock || profile.houseBlock.slice(0, 30),
+      familyStatus:
+        isFullKasManager && updates.familyStatus ? updates.familyStatus : originalTx.familyStatus,
       paymentMethod: nextPaymentMethod,
       proofImageData:
         updates.proofImageData !== undefined
@@ -3796,18 +4355,10 @@ export default function App() {
       createdByUid: currentUser.uid,
       revisionTag: 'resubmitted',
       resubmittedFromId: originalTx.id,
-      ...(originalTx.transferFromAccount
-        ? { transferFromAccount: originalTx.transferFromAccount }
-        : {}),
-      ...(originalTx.transferToAccount
-        ? { transferToAccount: originalTx.transferToAccount }
-        : {}),
-      ...(originalTx.transferFromChannel
-        ? { transferFromChannel: originalTx.transferFromChannel }
-        : {}),
-      ...(originalTx.transferToChannel
-        ? { transferToChannel: originalTx.transferToChannel }
-        : {}),
+      ...(nextTransferFromAccount ? { transferFromAccount: nextTransferFromAccount } : {}),
+      ...(nextTransferToAccount ? { transferToAccount: nextTransferToAccount } : {}),
+      ...(nextTransferFromChannel ? { transferFromChannel: nextTransferFromChannel } : {}),
+      ...(nextTransferToChannel ? { transferToChannel: nextTransferToChannel } : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -5863,6 +6414,7 @@ export default function App() {
                       financialAccounts={financialAccounts}
                       activities={activities}
                       isPengurus={rbac.isPengurus}
+                      isFullAdmin={rbac.isFullAdmin}
                       isBendahara={rbac.position === 'bendahara'}
                       canManageKas={rbac.canManageKas}
                       canManageKasIncomeAndVerify={rbac.canManageKasIncomeAndVerify}
@@ -5880,6 +6432,7 @@ export default function App() {
                       onSubmitDuesBatch={handleSubmitDuesBatch}
                       onAdminCreateTransaction={handleAdminCreateTransaction}
                       onAdminCreateTransactionBatch={handleAdminCreateTransactionBatch}
+                      onUpdateAdminSplitGroup={handleUpdateAdminSplitGroup}
                       onAdminTransferAccounts={handleAdminTransferAccounts}
                       onAdminSetOpeningBalance={handleAdminSetOpeningBalance}
                       onAdminVerifyTransaction={handleAdminVerifyTransaction}

@@ -67,6 +67,7 @@ import {
   getResidentFamilyStatusForMonth,
   getResidentMonthDuesSummary,
   getResidentPaidMonthsCoverage,
+  getSingleTransferDetails,
   getTransactionDisplayTitle,
   getTransactionMethodDisplayLabel,
   getTransactionPaymentChannel,
@@ -112,6 +113,7 @@ interface CashflowAndDuesViewProps {
   financialAccounts?: FinancialAccountRecord[];
   activities?: ActivityRecord[];
   isPengurus: boolean;
+  isFullAdmin?: boolean;
   isBendahara?: boolean;
   canManageKas: boolean;
   canManageKasIncomeAndVerify?: boolean;
@@ -179,6 +181,25 @@ interface CashflowAndDuesViewProps {
       transactionDateIso?: string;
     }>
   ) => Promise<void>;
+  onUpdateAdminSplitGroup?: (
+    originalTxs: KasTransaction[],
+    updatedItems: Array<{
+      existingTxId?: string;
+      category: TransactionCategory;
+      title: string;
+      amount: number;
+      billingMonth: string;
+      paymentMethod: PaymentMethod;
+      proofImageData?: string;
+      notes: string;
+      residentUid?: string;
+      residentName?: string;
+      houseBlock?: string;
+      familyStatus?: FamilyStatus;
+      periodMonths?: number;
+      transactionDateIso?: string;
+    }>
+  ) => Promise<void>;
   onAdminTransferAccounts: (data: {
     fromAccount: TransferAccountId;
     toAccount: TransferAccountId;
@@ -193,7 +214,11 @@ interface CashflowAndDuesViewProps {
   onAdminSetOpeningBalance: (data: {
     accountId: TransferAccountId;
     amount: number;
+    tunaiAmount?: number;
+    transferAmount?: number;
+    paymentMethod?: 'tunai' | 'transfer';
     notes: string;
+    transactionDateIso?: string;
   }) => Promise<void>;
   onAdminVerifyTransaction: (
     tx: KasTransaction,
@@ -212,6 +237,15 @@ interface CashflowAndDuesViewProps {
       notes: string;
       proofImageData?: string;
       status?: TransactionStatus;
+      transactionDateIso?: string;
+      residentUid?: string;
+      residentName?: string;
+      houseBlock?: string;
+      familyStatus?: FamilyStatus;
+      transferFromAccount?: TransferAccountId;
+      transferToAccount?: TransferAccountId;
+      transferFromChannel?: 'tunai' | 'transfer';
+      transferToChannel?: 'tunai' | 'transfer';
     }
   ) => Promise<void>;
   onCancelTransaction?: (
@@ -231,6 +265,15 @@ interface CashflowAndDuesViewProps {
       notes: string;
       proofImageData?: string;
       status?: TransactionStatus;
+      transactionDateIso?: string;
+      residentUid?: string;
+      residentName?: string;
+      houseBlock?: string;
+      familyStatus?: FamilyStatus;
+      transferFromAccount?: TransferAccountId;
+      transferToAccount?: TransferAccountId;
+      transferFromChannel?: 'tunai' | 'transfer';
+      transferToChannel?: 'tunai' | 'transfer';
     }
   ) => Promise<void>;
   onDeleteTransaction?: (
@@ -248,6 +291,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   financialAccounts = [],
   activities = [],
   isPengurus,
+  isFullAdmin = false,
   isBendahara = false,
   canManageKas,
   canManageKasIncomeAndVerify,
@@ -265,6 +309,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   onSubmitDuesBatch,
   onAdminCreateTransaction,
   onAdminCreateTransactionBatch,
+  onUpdateAdminSplitGroup,
   onAdminTransferAccounts,
   onAdminSetOpeningBalance,
   onAdminVerifyTransaction,
@@ -433,6 +478,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   }
   interface SplitDuesItem {
     id: string;
+    existingTxId?: string;
     category: TransactionCategory;
     billingMonth: string;
     periodMonths: number;
@@ -693,6 +739,18 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const [adminTxTimeText, setAdminTxTimeText] = useState(() => formatTime24h(new Date()));
   const [adminTxDateTimeCustom, setAdminTxDateTimeCustom] = useState(false);
 
+  // Edit/resubmit context when Catat Transaksi modal is opened from an existing transaction
+  const [adminEditContext, setAdminEditContext] = useState<{
+    mode: 'edit' | 'resubmit';
+    primaryTx: KasTransaction;
+    splitGroupTxs?: KasTransaction[];
+  } | null>(null);
+
+  const closeAdminEntryModal = () => {
+    setShowAdminEntryForm(false);
+    setAdminEditContext(null);
+  };
+
   // Saved Pengeluaran draft when Bendahara uses Pindah Buku Hutang shortcut
   const [pendingExpenseAfterDebt, setPendingExpenseAfterDebt] = useState<{
     sourceAccount: TransferAccountId;
@@ -705,9 +763,12 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   } | null>(null);
 
   const resetAdminTxDateTimeToNow = () => {
-    const now = new Date();
-    setAdminTxDateText(formatDateDdMmmYy(now));
-    setAdminTxTimeText(formatTime24h(now));
+    const baseDate =
+      (adminEditContext?.mode === 'edit'
+        ? resolveTransactionDate(adminEditContext.primaryTx.createdAt)
+        : null) ?? new Date();
+    setAdminTxDateText(formatDateDdMmmYy(baseDate));
+    setAdminTxTimeText(formatTime24h(baseDate));
     setAdminTxDateTimeCustom(false);
   };
 
@@ -894,11 +955,18 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const [editingOpeningAccount, setEditingOpeningAccount] =
     useState<TransferAccountId | null>(null);
   const [openingAmount, setOpeningAmount] = useState('');
+  const [openingTunaiAmount, setOpeningTunaiAmount] = useState('');
+  const [openingTransferAmount, setOpeningTransferAmount] = useState('');
+  const [openingPaymentMethod, setOpeningPaymentMethod] = useState<'tunai' | 'transfer'>('tunai');
   const [openingNotes, setOpeningNotes] = useState('');
+  const [openingDateText, setOpeningDateText] = useState(() => formatDateDdMmmYy(new Date()));
+  const [openingTimeText, setOpeningTimeText] = useState(() => formatTime24h(new Date()));
+  const [openingDateTimeCustom, setOpeningDateTimeCustom] = useState(false);
   const [openingError, setOpeningError] = useState<string | null>(null);
   const [savingOpening, setSavingOpening] = useState(false);
 
-  // Transaction history edit, resubmit & cancel modal state
+  // Transaction history edit, resubmit & cancel modal state (aligned with Catat Transaksi)
+  const editFormScrollRef = useRef<HTMLDivElement | null>(null);
   const [editingTx, setEditingTx] = useState<KasTransaction | null>(null);
   const [editTxMode, setEditTxMode] = useState<'edit' | 'resubmit'>('edit');
   const [editTxType, setEditTxType] = useState<TransactionType>('income');
@@ -906,7 +974,21 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const [editTxTitle, setEditTxTitle] = useState('');
   const [editTxAmount, setEditTxAmount] = useState('');
   const [editTxBillingMonth, setEditTxBillingMonth] = useState(currentMonth);
-  const [editTxPaymentMethod, setEditTxPaymentMethod] = useState<PaymentMethod>('keu_rt');
+  const [editTxPaymentMethod, setEditTxPaymentMethod] = useState<PaymentMethod>('tunai');
+  const [editTxResidentUid, setEditTxResidentUid] = useState('');
+  const [editExpenseSourceAccount, setEditExpenseSourceAccount] =
+    useState<TransferAccountId>('keu_rt');
+  const [editExpensePaymentMethod, setEditExpensePaymentMethod] = useState<'transfer' | 'tunai'>(
+    'tunai'
+  );
+  const [editTransferFrom, setEditTransferFrom] = useState<TransferEndpointId>('keu_rt_bank');
+  const [editTransferTo, setEditTransferTo] = useState<TransferEndpointId>('keu_rt_tunai');
+  const [editTransferPaymentMethod, setEditTransferPaymentMethod] = useState<'transfer' | 'tunai'>(
+    'tunai'
+  );
+  const [editTxDateText, setEditTxDateText] = useState(() => formatDateDdMmmYy(new Date()));
+  const [editTxTimeText, setEditTxTimeText] = useState(() => formatTime24h(new Date()));
+  const [editTxDateTimeCustom, setEditTxDateTimeCustom] = useState(false);
   const [editTxStatus, setEditTxStatus] = useState<TransactionStatus>('approved');
   const [editTxNotes, setEditTxNotes] = useState('');
   const [editTxProofImageData, setEditTxProofImageData] = useState('');
@@ -985,16 +1067,38 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     }
   );
 
+  const adminEditExcludeIds = React.useMemo(
+    () =>
+      adminEditContext && adminEditContext.mode === 'edit'
+        ? adminEditContext.splitGroupTxs && adminEditContext.splitGroupTxs.length > 0
+          ? adminEditContext.splitGroupTxs.map((t) => t.id)
+          : [adminEditContext.primaryTx.id]
+        : undefined,
+    [adminEditContext]
+  );
+  const adminEditBaseTransactions = React.useMemo(
+    () =>
+      adminEditExcludeIds && adminEditExcludeIds.length > 0
+        ? transactions.filter((t) => !adminEditExcludeIds.includes(t.id))
+        : transactions,
+    [adminEditExcludeIds, transactions]
+  );
+
   const expenseSourceBreakdown = getAccountMethodBalanceBreakdown(
     transactions,
     effectiveExpenseSourceAccount,
-    { accountsOverride: financialAccounts, activitiesOverride: activities }
+    {
+      excludeTxIds: adminEditExcludeIds,
+      accountsOverride: financialAccounts,
+      activitiesOverride: activities,
+    }
   );
   const expenseBalanceCheck = validateSourceAccountBalance({
     transactions,
     sourceAccountId: effectiveExpenseSourceAccount,
     channel: expensePaymentMethod,
     amount: parsedAdminAmount,
+    excludeTxIds: adminEditExcludeIds,
     accountsOverride: financialAccounts,
     activitiesOverride: activities,
   });
@@ -1002,18 +1106,27 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const transferSourceBreakdown = getAccountMethodBalanceBreakdown(
     transactions,
     effectiveTransferFromAccount,
-    { accountsOverride: financialAccounts, activitiesOverride: activities }
+    {
+      excludeTxIds: adminEditExcludeIds,
+      accountsOverride: financialAccounts,
+      activitiesOverride: activities,
+    }
   );
   const transferDestBreakdown = getAccountMethodBalanceBreakdown(
     transactions,
     effectiveTransferToAccount,
-    { accountsOverride: financialAccounts, activitiesOverride: activities }
+    {
+      excludeTxIds: adminEditExcludeIds,
+      accountsOverride: financialAccounts,
+      activitiesOverride: activities,
+    }
   );
   const transferBalanceCheck = validateSourceAccountBalance({
     transactions,
     sourceAccountId: effectiveTransferFromAccount,
     channel: effectiveTransferFromChannel,
     amount: parsedAdminAmount,
+    excludeTxIds: adminEditExcludeIds,
     enforceForDelta: transferPreviewSpecs.fromDelta < 0 ? 'negative' : 'none',
     accountsOverride: financialAccounts,
     activitiesOverride: activities,
@@ -1035,59 +1148,59 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       isAdminIuranRt && selectedAdminResident
         ? calculatePeriodDuesTarget(
             selectedAdminResident,
-            transactions,
+            adminEditBaseTransactions,
             adminMonth,
             adminPeriodMonths
           )
         : null,
-    [adminMonth, adminPeriodMonths, isAdminIuranRt, selectedAdminResident, transactions]
+    [adminEditBaseTransactions, adminMonth, adminPeriodMonths, isAdminIuranRt, selectedAdminResident]
   );
   const adminDuesPreview = React.useMemo(
     () =>
       isAdminIuranRt && selectedAdminResident
         ? previewPaymentPeriodCoverage(
             selectedAdminResident,
-            transactions,
+            adminEditBaseTransactions,
             adminMonth,
             parsedAdminAmount
           )
         : null,
-    [adminMonth, isAdminIuranRt, parsedAdminAmount, selectedAdminResident, transactions]
+    [adminEditBaseTransactions, adminMonth, isAdminIuranRt, parsedAdminAmount, selectedAdminResident]
   );
   const selectedAdminMonthSummary = React.useMemo(
     () =>
       isAdminIuranRt && selectedAdminResident
-        ? getResidentMonthDuesSummary(selectedAdminResident, transactions, adminMonth)
+        ? getResidentMonthDuesSummary(selectedAdminResident, adminEditBaseTransactions, adminMonth)
         : null,
-    [adminMonth, isAdminIuranRt, selectedAdminResident, transactions]
+    [adminEditBaseTransactions, adminMonth, isAdminIuranRt, selectedAdminResident]
   );
   const selectedAdminCoverage = React.useMemo(
     () =>
       isAdminIuranRt && selectedAdminResident
-        ? getResidentPaidMonthsCoverage(selectedAdminResident, transactions, adminMonth)
+        ? getResidentPaidMonthsCoverage(selectedAdminResident, adminEditBaseTransactions, adminMonth)
         : null,
-    [adminMonth, isAdminIuranRt, selectedAdminResident, transactions]
+    [adminEditBaseTransactions, adminMonth, isAdminIuranRt, selectedAdminResident]
   );
   const selectedAdminCurrentCoverage = React.useMemo(
     () =>
       isAdminIuranRt && selectedAdminResident
-        ? getResidentPaidMonthsCoverage(selectedAdminResident, transactions, currentMonth)
+        ? getResidentPaidMonthsCoverage(selectedAdminResident, adminEditBaseTransactions, currentMonth)
         : null,
-    [currentMonth, isAdminIuranRt, selectedAdminResident, transactions]
+    [adminEditBaseTransactions, currentMonth, isAdminIuranRt, selectedAdminResident]
   );
   const selectedAdminCurrentLedger = React.useMemo(
     () =>
       isAdminIuranRt && selectedAdminResident
-        ? calculateResidentLedger(selectedAdminResident, transactions, currentMonth)
+        ? calculateResidentLedger(selectedAdminResident, adminEditBaseTransactions, currentMonth)
         : null,
-    [currentMonth, isAdminIuranRt, selectedAdminResident, transactions]
+    [adminEditBaseTransactions, currentMonth, isAdminIuranRt, selectedAdminResident]
   );
   const selectedAdminTargetLedger = React.useMemo(
     () =>
       isAdminIuranRt && selectedAdminResident
-        ? calculateResidentLedger(selectedAdminResident, transactions, adminMonth)
+        ? calculateResidentLedger(selectedAdminResident, adminEditBaseTransactions, adminMonth)
         : null,
-    [adminMonth, isAdminIuranRt, selectedAdminResident, transactions]
+    [adminEditBaseTransactions, adminMonth, isAdminIuranRt, selectedAdminResident]
   );
   const LEGACY_ACTIVITY_CATEGORY_IDS = new Set([
     'iuran_17an_rt',
@@ -1395,6 +1508,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const openAccountEntry = (accountId: TransferAccountId, type: 'income' | 'expense') => {
     const effectiveType: 'income' | 'expense' =
       isExpenseTransferOnlyKas && type === 'income' ? 'expense' : type;
+    setAdminEditContext(null);
     setFormError(null);
     setFormSuccess(null);
     const nextCat: TransactionCategory =
@@ -1415,18 +1529,96 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     setCategoryManuallyEdited(false);
     setAccountManuallyEdited(true);
     setPendingExpenseAfterDebt(null);
-    resetAdminTxDateTimeToNow();
+    const now = new Date();
+    setAdminTxDateText(formatDateDdMmmYy(now));
+    setAdminTxTimeText(formatTime24h(now));
+    setAdminTxDateTimeCustom(false);
     setShowDuesForm(false);
     setShowAdminEntryForm(true);
   };
 
+  const resolveTransactionDate = (ts: unknown): Date | null => {
+    if (!ts) return null;
+    let d: Date;
+    if (
+      typeof ts === 'object' &&
+      'toDate' in ts &&
+      typeof (ts as { toDate: () => Date }).toDate === 'function'
+    ) {
+      d = (ts as { toDate: () => Date }).toDate();
+    } else if (
+      typeof ts === 'object' &&
+      'seconds' in ts &&
+      typeof (ts as { seconds: number }).seconds === 'number'
+    ) {
+      d = new Date((ts as { seconds: number }).seconds * 1000);
+    } else if (ts instanceof Date) {
+      d = ts;
+    } else if (typeof ts === 'string' || typeof ts === 'number') {
+      d = new Date(ts);
+    } else {
+      return null;
+    }
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+
+  const getKeuRtOpeningBreakdown = () => {
+    const legacyTx = transactions.find((t) => t.id === getOpeningBalanceRecordId('keu_rt'));
+    const tunaiTx = transactions.find((t) => t.id === getOpeningBalanceRecordId('keu_rt', 'tunai'));
+    const bankTx = transactions.find(
+      (t) => t.id === getOpeningBalanceRecordId('keu_rt', 'transfer')
+    );
+    let tunai = tunaiTx ? Math.max(0, Number(tunaiTx.amount) || 0) : 0;
+    let bank = bankTx ? Math.max(0, Number(bankTx.amount) || 0) : 0;
+    if (legacyTx) {
+      const legacyAmt = Math.max(0, Number(legacyTx.amount) || 0);
+      if (getTransactionPaymentChannel(legacyTx) === 'transfer') {
+        bank += legacyAmt;
+      } else {
+        tunai += legacyAmt;
+      }
+    }
+    return { tunai, bank, legacyTx, tunaiTx, bankTx };
+  };
+
   const openOpeningBalanceModal = (accountId: TransferAccountId) => {
     if (!canEditOpeningBalance) return;
+    setEditingOpeningAccount(accountId);
+    if (accountId === 'keu_rt') {
+      const { tunai, bank, legacyTx, tunaiTx, bankTx } = getKeuRtOpeningBreakdown();
+      const refTx = tunaiTx || bankTx || legacyTx;
+      const baseDate = resolveTransactionDate(refTx?.createdAt) ?? new Date();
+      setOpeningTunaiAmount(tunai > 0 ? formatNominalInput(tunai) : '');
+      setOpeningTransferAmount(bank > 0 ? formatNominalInput(bank) : '');
+      setOpeningAmount(tunai + bank > 0 ? formatNominalInput(tunai + bank) : '');
+      setOpeningPaymentMethod('tunai');
+      const rawNotes = (tunaiTx?.notes || bankTx?.notes || legacyTx?.notes || '').trim();
+      const cleanedNotes = rawNotes
+        .replace(/^Saldo awal (?:akun )?Keu\.\s*RT(?:\s+(?:Tunai|Bank\s*\/\s*Transfer))?$/i, '')
+        .replace(/\s*\(?\s*Metode:\s*(Transfer|Tunai)\s*\)?$/i, '')
+        .trim();
+      setOpeningNotes(cleanedNotes);
+      setOpeningDateText(formatDateDdMmmYy(baseDate));
+      setOpeningTimeText(formatTime24h(baseDate));
+      setOpeningDateTimeCustom(false);
+      setOpeningError(null);
+      return;
+    }
+
     const existing = transactions.find((t) => t.id === getOpeningBalanceRecordId(accountId));
     const currentOpening = accountSummaries.allById[accountId]?.openingBalance || 0;
-    setEditingOpeningAccount(accountId);
+    const baseDate = resolveTransactionDate(existing?.createdAt) ?? new Date();
     setOpeningAmount(currentOpening > 0 ? formatNominalInput(currentOpening) : '');
-    setOpeningNotes(existing?.notes || '');
+    setOpeningTunaiAmount('');
+    setOpeningTransferAmount('');
+    setOpeningPaymentMethod(existing ? getTransactionPaymentChannel(existing) : 'tunai');
+    const cleanedNotes = (existing?.notes || '')
+      .replace(/\s*\(?\s*Metode:\s*(Transfer|Tunai)\s*\)?$/i, '')
+      .trim();
+    setOpeningNotes(cleanedNotes);
+    setOpeningDateText(formatDateDdMmmYy(baseDate));
+    setOpeningTimeText(formatTime24h(baseDate));
+    setOpeningDateTimeCustom(false);
     setOpeningError(null);
   };
 
@@ -1434,17 +1626,56 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     e.preventDefault();
     if (!editingOpeningAccount || !canEditOpeningBalance) return;
     setOpeningError(null);
-    const parsed = openingAmount.trim() === '' ? 0 : parseNominalInput(openingAmount);
-    if (Number.isNaN(parsed) || parsed < 0) {
+
+    const isKeuRtSplit = editingOpeningAccount === 'keu_rt';
+    const parsedTunai =
+      openingTunaiAmount.trim() === '' ? 0 : parseNominalInput(openingTunaiAmount);
+    const parsedTransfer =
+      openingTransferAmount.trim() === '' ? 0 : parseNominalInput(openingTransferAmount);
+    const parsedSingle = openingAmount.trim() === '' ? 0 : parseNominalInput(openingAmount);
+    const totalParsed = isKeuRtSplit ? parsedTunai + parsedTransfer : parsedSingle;
+
+    if (
+      isKeuRtSplit
+        ? Number.isNaN(parsedTunai) ||
+          parsedTunai < 0 ||
+          Number.isNaN(parsedTransfer) ||
+          parsedTransfer < 0
+        : Number.isNaN(parsedSingle) || parsedSingle < 0
+    ) {
       setOpeningError('Masukkan nominal saldo awal yang valid (minimal Rp 0).');
       return;
     }
+
+    let customTransactionDateIso: string | undefined;
+    if (totalParsed > 0 && openingDateTimeCustom) {
+      const parsedDate = parseIndonesianDateInput(openingDateText);
+      if (!parsedDate) {
+        setOpeningError(
+          'Tanggal transaksi tidak valid. Gunakan format ddmmmyy atau 6 angka ddmmyy (contoh: 151262 untuk 15 Desember 1962).'
+        );
+        return;
+      }
+      const parsedTime = parseTime24hInput(openingTimeText);
+      if (!parsedTime) {
+        setOpeningError(
+          'Jam transaksi tidak valid. Gunakan format 24 jam HH:mm atau 4 angka HHmm (contoh: 2130 untuk jam 21:30).'
+        );
+        return;
+      }
+      customTransactionDateIso = combineIndonesianDateTimeToIso(parsedDate, parsedTime);
+    }
+
     setSavingOpening(true);
     try {
       await onAdminSetOpeningBalance({
         accountId: editingOpeningAccount,
-        amount: parsed,
+        amount: totalParsed,
+        ...(isKeuRtSplit
+          ? { tunaiAmount: parsedTunai, transferAmount: parsedTransfer }
+          : { paymentMethod: openingPaymentMethod }),
         notes: openingNotes.trim(),
+        transactionDateIso: customTransactionDateIso,
       });
       setEditingOpeningAccount(null);
     } catch (err) {
@@ -1460,6 +1691,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     defaultFrom: TransferEndpointId = 'keu_rt_bank',
     preferredTo?: TransferEndpointId
   ) => {
+    setAdminEditContext(null);
     setFormError(null);
     setFormSuccess(null);
     if (isScopedCoordinator && assignedCoordinatorAccount) {
@@ -1490,7 +1722,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     setAdminType('transfer');
     setAccountManuallyEdited(true);
     setPendingExpenseAfterDebt(null);
-    resetAdminTxDateTimeToNow();
+    const now = new Date();
+    setAdminTxDateText(formatDateDdMmmYy(now));
+    setAdminTxTimeText(formatTime24h(now));
+    setAdminTxDateTimeCustom(false);
     setShowDuesForm(false);
     setShowAdminEntryForm(true);
   };
@@ -1588,6 +1823,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     tx: KasTransaction,
     matchedActivity: ActivityRecord | null
   ) => {
+    setAdminEditContext(null);
     setFormError(null);
     setFormSuccess(null);
     const txChannel = getTransactionPaymentChannel(tx);
@@ -1620,7 +1856,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     setAdminType('transfer');
     setAccountManuallyEdited(true);
     setPendingExpenseAfterDebt(null);
-    resetAdminTxDateTimeToNow();
+    const now = new Date();
+    setAdminTxDateText(formatDateDdMmmYy(now));
+    setAdminTxTimeText(formatTime24h(now));
+    setAdminTxDateTimeCustom(false);
     setShowDuesForm(false);
     setShowAdminEntryForm(true);
   };
@@ -1690,7 +1929,209 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     return null;
   };
 
+  const stripSplitPaymentTag = (rawNotes: string): string =>
+    (rawNotes || '')
+      .replace(/\s*\(\s*Pembayaran Pisah\s+\d+\/\d+[^)]*\)\s*/gi, ' ')
+      .replace(/\s*Pembayaran Pisah\s+\d+\/\d+(?:\s*·\s*Total\s+[^\n()]+)?\s*/gi, ' ')
+      .trim();
+
+  const findSplitIncomeSiblings = (tx: KasTransaction): KasTransaction[] | null => {
+    if (tx.type !== 'income') return null;
+    const match = (tx.notes || '').match(/Pembayaran Pisah\s+(\d+)\/(\d+)/i);
+    if (!match) return null;
+    const totalCount = Number(match[2]) || 0;
+    if (totalCount < 2) return null;
+    const txDate = resolveTransactionDate(tx.createdAt);
+    const txMs = txDate ? txDate.getTime() : NaN;
+    const txCancelledOrRejected = isTransactionCancelledOrRejected(tx);
+
+    const siblings = transactions
+      .filter((other) => {
+        if (other.type !== 'income' || other.isOfflinePending) return false;
+        if (txCancelledOrRejected) {
+          if (other.status !== tx.status) return false;
+        } else if (isTransactionCancelledOrRejected(other)) {
+          return false;
+        }
+        if (other.residentUid !== tx.residentUid) return false;
+        if (other.paymentMethod !== tx.paymentMethod) return false;
+        const m = (other.notes || '').match(/Pembayaran Pisah\s+(\d+)\/(\d+)/i);
+        if (!m || Number(m[2]) !== totalCount) return false;
+        if (!Number.isNaN(txMs)) {
+          const otherDate = resolveTransactionDate(other.createdAt);
+          const otherMs = otherDate ? otherDate.getTime() : NaN;
+          if (Number.isNaN(otherMs) || Math.abs(otherMs - txMs) > 5000) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const ma = (a.notes || '').match(/Pembayaran Pisah\s+(\d+)\/\d+/i);
+        const mb = (b.notes || '').match(/Pembayaran Pisah\s+(\d+)\/\d+/i);
+        return (Number(ma?.[1]) || 0) - (Number(mb?.[1]) || 0);
+      });
+
+    if (!siblings.some((s) => s.id === tx.id)) {
+      siblings.push(tx);
+    }
+    return siblings.length > 0 ? siblings : [tx];
+  };
+
   const openEditTransactionModal = (tx: KasTransaction, mode: 'edit' | 'resubmit' = 'edit') => {
+    // 1. Saldo Awal -> langsung buka jendela Edit Saldo Awal akun terkait
+    if (mode === 'edit' && canEditOpeningBalance && tx.category === 'saldo_awal') {
+      openOpeningBalanceModal(normalizeTransferAccount(tx.paymentMethod));
+      return;
+    }
+
+    const txAccount = normalizeTransferAccount(tx.paymentMethod);
+    const txChannel = getTransactionPaymentChannel(tx);
+    const singleTransfer = getSingleTransferDetails(tx);
+    const splitSiblings =
+      !singleTransfer && tx.type === 'income' ? findSplitIncomeSiblings(tx) : null;
+
+    const canRouteToAdminModal =
+      canManageKas &&
+      tx.category !== 'pindah_buku_keluar' &&
+      tx.category !== 'pindah_buku_masuk' &&
+      !(isExpenseTransferOnlyKas && tx.type === 'income');
+
+    // 2. Pengurus / Admin / Bendahara -> buka jendela Catat Transaksi pada tab & sub-tab asli
+    if (canRouteToAdminModal) {
+      setFormError(null);
+      setFormSuccess(null);
+      setPendingExpenseAfterDebt(null);
+      setEditingTx(null);
+
+      const parsedBaseDate =
+        (mode === 'edit' ? resolveTransactionDate(tx.createdAt) : null) ?? new Date();
+      setAdminTxDateText(formatDateDdMmmYy(parsedBaseDate));
+      setAdminTxTimeText(formatTime24h(parsedBaseDate));
+      setAdminTxDateTimeCustom(false);
+
+      if (singleTransfer) {
+        const fromEndpoint: TransferEndpointId =
+          singleTransfer.fromAccount === 'keu_rt'
+            ? singleTransfer.fromChannel === 'transfer'
+              ? 'keu_rt_bank'
+              : 'keu_rt_tunai'
+            : singleTransfer.fromAccount;
+        const toEndpoint: TransferEndpointId =
+          singleTransfer.toAccount === 'keu_rt'
+            ? singleTransfer.toChannel === 'transfer'
+              ? 'keu_rt_bank'
+              : 'keu_rt_tunai'
+            : singleTransfer.toAccount;
+        setTransferFrom(fromEndpoint);
+        setTransferTo(toEndpoint);
+        setTransferPaymentMethod(singleTransfer.fromChannel);
+        setAdminMethod(singleTransfer.fromAccount);
+        setAdminAmount(formatNominalInput(tx.amount));
+        setAdminMonth(tx.billingMonth || currentMonth);
+        setAdminTitle(tx.title || '');
+        setTitleManuallyEdited(Boolean((tx.title || '').trim()));
+        setAdminNotes(tx.notes || '');
+        setAdminType('transfer');
+        setAdminIncomeMode('tunggal');
+        setAccountManuallyEdited(true);
+        setAdminEditContext({ mode, primaryTx: tx });
+      } else if (tx.type === 'expense') {
+        const cleanedNotes =
+          txAccount !== 'keu_rt'
+            ? (tx.notes || '').replace(/\s*\(?\s*Metode:\s*(Transfer|Tunai)\s*\)?$/i, '').trim()
+            : tx.notes || '';
+        setExpenseSourceAccount(
+          isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : txAccount
+        );
+        setExpensePaymentMethod(txChannel);
+        setAdminMethod(
+          txAccount === 'keu_rt' ? (txChannel === 'transfer' ? 'transfer' : 'tunai') : txAccount
+        );
+        setAdminCategory(tx.category);
+        setCategoryManuallyEdited(true);
+        setAccountManuallyEdited(true);
+        setAdminResidentUid('');
+        setAdminPeriodMonths(1);
+        setAdminMonth(tx.billingMonth || currentMonth);
+        setAdminAmount(formatNominalInput(tx.amount));
+        setAdminTitle(tx.title || getTransactionDisplayTitle(tx));
+        setTitleManuallyEdited(true);
+        setAdminNotes(cleanedNotes);
+        setAdminType('expense');
+        setAdminIncomeMode('tunggal');
+        setAdminEditContext({ mode, primaryTx: tx });
+      } else if (splitSiblings && splitSiblings.length > 0) {
+        const matchedResident = duesParticipantResidentList.find(
+          (r) =>
+            r.uid === tx.residentUid ||
+            (r.registryId && r.registryId === tx.residentUid) ||
+            (tx.residentName &&
+              r.displayName.trim().toLowerCase() === tx.residentName.trim().toLowerCase())
+        );
+        setAdminMethod(txChannel === 'transfer' ? 'transfer' : 'tunai');
+        setAdminResidentUid(matchedResident?.uid || '');
+        setAdminMonth(tx.billingMonth || currentMonth);
+        setAdminType('income');
+        setAdminIncomeMode('pisah');
+        setAccountManuallyEdited(true);
+        setCategoryManuallyEdited(true);
+        setAdminSplitDraft({
+          proofImageData:
+            splitSiblings.find((s) => s.proofImageData)?.proofImageData ||
+            tx.proofImageData ||
+            '',
+          items: splitSiblings.map((s) => {
+            const pMatch = (s.title || '').match(/\b(\d+)\s+Bulan\b/i);
+            const pMonths = pMatch ? Math.max(1, Math.min(12, Number(pMatch[1]) || 1)) : 1;
+            return {
+              id: nextSplitItemId(),
+              existingTxId: s.id,
+              category: s.category,
+              billingMonth: s.billingMonth || currentMonth,
+              periodMonths: pMonths,
+              amount: formatNominalInput(s.amount),
+              notes: stripSplitPaymentTag(s.notes || ''),
+            };
+          }),
+        });
+        setAdminEditContext({ mode, primaryTx: tx, splitGroupTxs: splitSiblings });
+      } else {
+        const matchedResident = duesParticipantResidentList.find(
+          (r) =>
+            r.uid === tx.residentUid ||
+            (r.registryId && r.registryId === tx.residentUid) ||
+            (tx.residentName &&
+              r.displayName.trim().toLowerCase() === tx.residentName.trim().toLowerCase())
+        );
+        const resolvedMethod: PaymentMethod =
+          txAccount === 'keu_rt'
+            ? txChannel === 'transfer'
+              ? 'transfer'
+              : 'tunai'
+            : tx.paymentMethod || 'tunai';
+        const pMatch = (tx.title || '').match(/\b(\d+)\s+Bulan\b/i);
+        const pMonths = pMatch ? Math.max(1, Math.min(12, Number(pMatch[1]) || 1)) : 1;
+        setAdminMethod(resolvedMethod);
+        setAdminCategory(tx.category);
+        setCategoryManuallyEdited(true);
+        setAccountManuallyEdited(true);
+        setAdminResidentUid(matchedResident?.uid || '');
+        setAdminPeriodMonths(pMonths);
+        setAdminMonth(tx.billingMonth || currentMonth);
+        setAdminAmount(formatNominalInput(tx.amount));
+        setAdminTitle(tx.title || getTransactionDisplayTitle(tx));
+        setTitleManuallyEdited(true);
+        setAdminNotes(tx.notes || '');
+        setAdminType('income');
+        setAdminIncomeMode('tunggal');
+        setAdminEditContext({ mode, primaryTx: tx });
+      }
+
+      setShowDuesForm(false);
+      setShowAdminEntryForm(true);
+      return;
+    }
+
+    // 3. Fallback untuk warga non-pengurus atau transaksi pindah buku legacy berpasangan
     setEditingTx(tx);
     setEditTxMode(mode);
     setEditTxType(tx.type);
@@ -1698,7 +2139,62 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     setEditTxTitle(tx.title || getTransactionDisplayTitle(tx));
     setEditTxAmount(formatNominalInput(tx.amount));
     setEditTxBillingMonth(tx.billingMonth || currentMonth);
-    setEditTxPaymentMethod(tx.paymentMethod || 'tunai');
+
+    if (singleTransfer) {
+      const fromEndpoint: TransferEndpointId =
+        singleTransfer.fromAccount === 'keu_rt'
+          ? singleTransfer.fromChannel === 'transfer'
+            ? 'keu_rt_bank'
+            : 'keu_rt_tunai'
+          : singleTransfer.fromAccount;
+      const toEndpoint: TransferEndpointId =
+        singleTransfer.toAccount === 'keu_rt'
+          ? singleTransfer.toChannel === 'transfer'
+            ? 'keu_rt_bank'
+            : 'keu_rt_tunai'
+          : singleTransfer.toAccount;
+      setEditTransferFrom(fromEndpoint);
+      setEditTransferTo(toEndpoint);
+      setEditTransferPaymentMethod(singleTransfer.fromChannel);
+    } else {
+      setEditTransferFrom('keu_rt_bank');
+      setEditTransferTo('keu_rt_tunai');
+      setEditTransferPaymentMethod(txChannel);
+    }
+
+    setEditExpenseSourceAccount(
+      isScopedCoordinator && assignedCoordinatorAccount ? assignedCoordinatorAccount : txAccount
+    );
+    setEditExpensePaymentMethod(txChannel);
+
+    if (txAccount === 'keu_rt') {
+      setEditTxPaymentMethod(txChannel === 'transfer' ? 'transfer' : 'tunai');
+    } else {
+      setEditTxPaymentMethod(tx.paymentMethod || 'tunai');
+    }
+
+    const matchedResident = duesParticipantResidentList.find(
+      (r) =>
+        r.uid === tx.residentUid ||
+        (r.registryId && r.registryId === tx.residentUid) ||
+        (tx.residentName &&
+          r.displayName.trim().toLowerCase() === tx.residentName.trim().toLowerCase())
+    );
+    setEditTxResidentUid(matchedResident?.uid || '');
+
+    const rawNotes = tx.notes || '';
+    const cleanedNotes =
+      tx.type === 'expense' && txAccount !== 'keu_rt' && !singleTransfer
+        ? rawNotes.replace(/\s*\(?\s*Metode:\s*(Transfer|Tunai)\s*\)?$/i, '').trim()
+        : rawNotes;
+    setEditTxNotes(cleanedNotes);
+
+    const parsedBaseDate =
+      (mode === 'edit' ? resolveTransactionDate(tx.createdAt) : null) ?? new Date();
+    setEditTxDateText(formatDateDdMmmYy(parsedBaseDate));
+    setEditTxTimeText(formatTime24h(parsedBaseDate));
+    setEditTxDateTimeCustom(false);
+
     setEditTxStatus(
       mode === 'resubmit'
         ? canRecordIncomeOrVerify
@@ -1708,7 +2204,6 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           : 'approved'
         : tx.status
     );
-    setEditTxNotes(tx.notes || '');
     setEditTxProofImageData(tx.proofImageData || '');
     setEditTxError(null);
   };
@@ -1736,12 +2231,192 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     const parsedAmount = parseNominalInput(editTxAmount);
     if (!parsedAmount || parsedAmount <= 0) {
       setEditTxError('Nominal transaksi harus lebih dari Rp 0.');
+      editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+
+    let customTransactionDateIso: string | undefined;
+    if (canSetCustomTransactionDateTime && editTxDateTimeCustom) {
+      const parsedDate = parseIndonesianDateInput(editTxDateText);
+      if (!parsedDate) {
+        setEditTxError(
+          'Tanggal transaksi tidak valid. Gunakan format ddmmmyy atau 6 angka ddmmyy (contoh: 151262 untuk 15 Desember 1962).'
+        );
+        editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      const parsedTime = parseTime24hInput(editTxTimeText);
+      if (!parsedTime) {
+        setEditTxError(
+          'Jam transaksi tidak valid. Gunakan format 24 jam HH:mm atau 4 angka HHmm (contoh: 2130 untuk jam 21:30).'
+        );
+        editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      customTransactionDateIso = combineIndonesianDateTimeToIso(parsedDate, parsedTime);
+    }
+
+    const isSingleTransferEdit =
+      editingTx.category === 'pindah_buku' && Boolean(getSingleTransferDetails(editingTx));
+    const excludeIds = editTxMode === 'edit' ? [editingTx.id] : undefined;
+
+    if (isSingleTransferEdit) {
+      const resolvedFromEndpoint: TransferEndpointId =
+        isScopedCoordinator && assignedCoordinatorAccount
+          ? assignedCoordinatorAccount
+          : editTransferFrom;
+      const resolvedToEndpoint: TransferEndpointId =
+        isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : editTransferTo;
+      const fromParsed = parseTransferEndpoint(resolvedFromEndpoint);
+      const toParsed = parseTransferEndpoint(resolvedToEndpoint);
+      const resolvedFromAccount: TransferAccountId = fromParsed.accountId;
+      const resolvedToAccount: TransferAccountId = toParsed.accountId;
+      const resolvedFromKind = accountSummaries.allById[resolvedFromAccount]?.meta.kind;
+      const resolvedFromChannel: 'tunai' | 'transfer' =
+        fromParsed.fixedChannel ??
+        (resolvedFromKind === 'receivable' || resolvedFromKind === 'liability'
+          ? toParsed.fixedChannel
+          : null) ??
+        editTransferPaymentMethod;
+      const resolvedToChannel: 'tunai' | 'transfer' =
+        toParsed.fixedChannel ?? resolvedFromChannel;
+      const isKeuRtInternal =
+        resolvedFromAccount === 'keu_rt' &&
+        resolvedToAccount === 'keu_rt' &&
+        resolvedFromChannel !== resolvedToChannel;
+
+      if (resolvedFromAccount === resolvedToAccount && !isKeuRtInternal) {
+        setEditTxError('Akun asal dan akun tujuan pindah buku tidak boleh sama.');
+        editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const specs = getTransferLegSpecs(resolvedFromAccount, resolvedToAccount, parsedAmount, {
+        fromChannel: resolvedFromAccount === 'keu_rt' ? resolvedFromChannel : undefined,
+        toChannel: resolvedToAccount === 'keu_rt' ? resolvedToChannel : undefined,
+      });
+      const transferCheck = validateSourceAccountBalance({
+        transactions,
+        sourceAccountId: resolvedFromAccount,
+        channel: resolvedFromChannel,
+        amount: parsedAmount,
+        excludeTxIds: excludeIds,
+        enforceForDelta: specs.fromDelta < 0 ? 'negative' : 'none',
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!transferCheck.sufficient) {
+        setEditTxError(
+          transferCheck.errorMessage ||
+            'Saldo akun sumber tidak mencukupi untuk melakukan pindah buku.'
+        );
+        editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const resolvedTransferTitle = editTxTitle.trim() || specs.defaultTitle;
+      const sourcePaymentMethod: PaymentMethod =
+        resolvedFromAccount === 'keu_rt'
+          ? resolvedFromChannel === 'transfer'
+            ? 'transfer'
+            : 'tunai'
+          : resolvedFromAccount;
+
+      setSavingEditTx(true);
+      try {
+        const payload = {
+          type: specs.fromType,
+          category: editingTx.category,
+          title: resolvedTransferTitle,
+          amount: parsedAmount,
+          billingMonth: editTxBillingMonth || currentMonth,
+          paymentMethod: sourcePaymentMethod,
+          notes: editTxNotes.trim(),
+          proofImageData: editTxProofImageData,
+          status: canRecordIncomeOrVerify ? editTxStatus : editingTx.status,
+          transactionDateIso: customTransactionDateIso,
+          transferFromAccount: resolvedFromAccount,
+          transferToAccount: resolvedToAccount,
+          transferFromChannel: resolvedFromChannel,
+          transferToChannel: resolvedToChannel,
+        };
+        if (editTxMode === 'resubmit' && onResubmitTransaction) {
+          await onResubmitTransaction(editingTx, payload);
+        } else if (onUpdateTransaction) {
+          await onUpdateTransaction(editingTx, payload);
+        }
+        setEditingTx(null);
+      } catch (err) {
+        setEditTxError(
+          err instanceof Error
+            ? err.message
+            : editTxMode === 'resubmit'
+            ? 'Gagal mengirim ulang transaksi.'
+            : 'Gagal memperbarui transaksi.'
+        );
+        editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } finally {
+        setSavingEditTx(false);
+      }
+      return;
+    }
+
     if (!editTxTitle.trim()) {
       setEditTxError('Nama atau keterangan transaksi wajib diisi.');
+      editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+
+    let resolvedPaymentMethod: PaymentMethod = editTxPaymentMethod;
+    let resolvedNotes = editTxNotes.trim();
+    const isSpecialKind =
+      isInternalTransferCategory(editingTx.category) || editingTx.category === 'saldo_awal';
+
+    if (editTxType === 'expense' && !isSpecialKind) {
+      const resolvedExpenseAccount: TransferAccountId =
+        isScopedCoordinator && assignedCoordinatorAccount
+          ? assignedCoordinatorAccount
+          : editExpenseSourceAccount;
+      const effectiveStatus = canRecordIncomeOrVerify ? editTxStatus : editingTx.status;
+      if (effectiveStatus === 'approved' || effectiveStatus === 'kurang_bayar') {
+        const expenseCheck = validateSourceAccountBalance({
+          transactions,
+          sourceAccountId: resolvedExpenseAccount,
+          channel: editExpensePaymentMethod,
+          amount: parsedAmount,
+          excludeTxIds: excludeIds,
+          accountsOverride: financialAccounts,
+          activitiesOverride: activities,
+        });
+        if (!expenseCheck.sufficient) {
+          setEditTxError(
+            expenseCheck.errorMessage ||
+              'Saldo akun sumber tidak mencukupi untuk melakukan transaksi pengeluaran.'
+          );
+          editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+      }
+      if (resolvedExpenseAccount === 'keu_rt') {
+        resolvedPaymentMethod = editExpensePaymentMethod === 'transfer' ? 'transfer' : 'tunai';
+      } else {
+        resolvedPaymentMethod = resolvedExpenseAccount;
+        const methodTag = `Metode: ${editExpensePaymentMethod === 'transfer' ? 'Transfer' : 'Tunai'}`;
+        resolvedNotes = resolvedNotes ? `${resolvedNotes} (${methodTag})` : methodTag;
+      }
+    }
+
+    const selectedEditResident =
+      editTxType === 'income' && !isSpecialKind && editTxResidentUid
+        ? duesParticipantResidentList.find((r) => r.uid === editTxResidentUid) || null
+        : null;
+    const residentFamStatus = selectedEditResident
+      ? getResidentFamilyStatusForMonth(
+          selectedEditResident,
+          editTxBillingMonth || currentMonth,
+          transactions
+        )
+      : undefined;
 
     setSavingEditTx(true);
     try {
@@ -1751,10 +2426,19 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         title: editTxTitle.trim(),
         amount: parsedAmount,
         billingMonth: editTxBillingMonth || currentMonth,
-        paymentMethod: editTxPaymentMethod,
-        notes: editTxNotes.trim(),
+        paymentMethod: resolvedPaymentMethod,
+        notes: resolvedNotes,
         proofImageData: editTxProofImageData,
         status: canRecordIncomeOrVerify ? editTxStatus : editingTx.status,
+        transactionDateIso: customTransactionDateIso,
+        ...(selectedEditResident
+          ? {
+              residentUid: selectedEditResident.uid,
+              residentName: selectedEditResident.displayName,
+              houseBlock: selectedEditResident.houseBlock,
+              familyStatus: residentFamStatus,
+            }
+          : {}),
       };
       if (editTxMode === 'resubmit' && onResubmitTransaction) {
         await onResubmitTransaction(editingTx, payload);
@@ -1770,6 +2454,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           ? 'Gagal mengirim ulang transaksi.'
           : 'Gagal memperbarui transaksi.'
       );
+      editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSavingEditTx(false);
     }
@@ -2217,6 +2902,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         sourceAccountId: resolvedFromAccount,
         channel: resolvedFromChannel,
         amount: numAmount,
+        excludeTxIds: adminEditExcludeIds,
         enforceForDelta: submitTransferSpecs.fromDelta < 0 ? 'negative' : 'none',
         accountsOverride: financialAccounts,
         activitiesOverride: activities,
@@ -2231,10 +2917,53 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       }
 
       const trimmedNotes = adminNotes.trim();
+      const sourceDisplayLabel =
+        resolvedFromAccount === 'keu_rt'
+          ? resolvedFromChannel === 'transfer'
+            ? 'Keu. RT (Bank)'
+            : 'Keu. RT (Tunai)'
+          : getPaymentMethodLabel(resolvedFromAccount);
+      const targetDisplayLabel =
+        resolvedToAccount === 'keu_rt'
+          ? resolvedToChannel === 'transfer'
+            ? 'Keu. RT (Bank)'
+            : 'Keu. RT (Tunai)'
+          : getPaymentMethodLabel(resolvedToAccount);
 
       adminSubmitLockRef.current = true;
       setSubmitting(true);
       try {
+        if (adminEditContext) {
+          const resolvedTransferTitle =
+            adminTitle.trim() || `Pindah Buku: ${sourceDisplayLabel} → ${targetDisplayLabel}`;
+          const transferPayload = {
+            type: 'transfer' as TransactionType,
+            category: 'pindah_buku' as TransactionCategory,
+            title: resolvedTransferTitle,
+            amount: numAmount,
+            billingMonth: adminMonth,
+            paymentMethod: resolvedFromAccount as PaymentMethod,
+            notes: trimmedNotes,
+            proofImageData: adminEditContext.primaryTx.proofImageData || '',
+            status:
+              adminEditContext.mode === 'resubmit'
+                ? ('approved' as TransactionStatus)
+                : adminEditContext.primaryTx.status,
+            transactionDateIso: customTransactionDateIso,
+            transferFromAccount: resolvedFromAccount,
+            transferToAccount: resolvedToAccount,
+            transferFromChannel: resolvedFromChannel,
+            transferToChannel: resolvedToChannel,
+          };
+          if (adminEditContext.mode === 'resubmit' && onResubmitTransaction) {
+            await onResubmitTransaction(adminEditContext.primaryTx, transferPayload);
+          } else if (onUpdateTransaction) {
+            await onUpdateTransaction(adminEditContext.primaryTx, transferPayload);
+          }
+          closeAdminEntryModal();
+          return;
+        }
+
         await onAdminTransferAccounts({
           fromAccount: resolvedFromAccount,
           toAccount: resolvedToAccount,
@@ -2246,18 +2975,6 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           notes: trimmedNotes,
           transactionDateIso: customTransactionDateIso,
         });
-        const sourceDisplayLabel =
-          resolvedFromAccount === 'keu_rt'
-            ? resolvedFromChannel === 'transfer'
-              ? 'Keu. RT (Bank)'
-              : 'Keu. RT (Tunai)'
-            : getPaymentMethodLabel(resolvedFromAccount);
-        const targetDisplayLabel =
-          resolvedToAccount === 'keu_rt'
-            ? resolvedToChannel === 'transfer'
-              ? 'Keu. RT (Bank)'
-              : 'Keu. RT (Tunai)'
-            : getPaymentMethodLabel(resolvedToAccount);
         setFormSuccess(
           `Pindah buku ${sourceDisplayLabel} → ${targetDisplayLabel} sebesar ${formatRupiah(
             numAmount
@@ -2285,14 +3002,22 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     }
 
     const effectiveAdminResident = adminType === 'income' ? selectedAdminResident : null;
+    const fallbackEditPrimary = adminEditContext?.primaryTx || null;
+    const hasEditResidentFallback = Boolean(
+      adminEditContext && (fallbackEditPrimary?.residentUid || fallbackEditPrimary?.residentName)
+    );
 
-    if (adminType === 'income' && !effectiveAdminResident) {
+    if (adminType === 'income' && !effectiveAdminResident && !hasEditResidentFallback) {
       setFormError('Pilih Nama Warga dari database terlebih dahulu sebelum menyimpan transaksi.');
       adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
-    if (adminType === 'income' && adminIncomeMode === 'pisah' && effectiveAdminResident) {
+    if (
+      adminType === 'income' &&
+      adminIncomeMode === 'pisah' &&
+      (effectiveAdminResident || hasEditResidentFallback)
+    ) {
       const items = adminSplitDraft.items;
       if (items.length === 0) {
         setFormError('Tambahkan minimal 1 kategori pembayaran.');
@@ -2314,24 +3039,31 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         }
       }
 
+      const resolvedSplitResidentUid =
+        effectiveAdminResident?.uid || fallbackEditPrimary?.residentUid || '';
+      const resolvedSplitResidentName =
+        effectiveAdminResident?.displayName || fallbackEditPrimary?.residentName || 'Warga';
+      const resolvedSplitHouseBlock =
+        effectiveAdminResident?.houseBlock || fallbackEditPrimary?.houseBlock || '';
+
       const totalNominal = items.reduce((sum, item) => sum + parseNominalInput(item.amount), 0);
 
       const submissionItems = items.map((item, idx) => {
         const itemAmount = parseNominalInput(item.amount);
         const itemIsIuran = isResidentDuesCategory(item.category);
         const trimmedItemNotes = item.notes.trim();
-        let itemTitle = `${getCategoryLabel(item.category)} ${formatMonthLabel(item.billingMonth)} · ${effectiveAdminResident.displayName}`;
+        let itemTitle = `${getCategoryLabel(item.category)} ${formatMonthLabel(item.billingMonth)} · ${resolvedSplitResidentName}`;
 
-        if (itemIsIuran) {
+        if (itemIsIuran && effectiveAdminResident) {
           const itemPreview = previewPaymentPeriodCoverage(
             effectiveAdminResident,
-            transactions,
+            adminEditBaseTransactions,
             item.billingMonth,
             itemAmount
           );
           const itemTarget = calculatePeriodDuesTarget(
             effectiveAdminResident,
-            transactions,
+            adminEditBaseTransactions,
             item.billingMonth,
             item.periodMonths
           );
@@ -2344,10 +3076,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
             effectiveMonths > 1
               ? `Iuran RT ${effectiveMonths} Bulan (${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(effectiveEndMonth)})`
               : `Iuran RT ${formatMonthLabel(item.billingMonth)}`;
-          itemTitle = `${periodLabel} · ${effectiveAdminResident.displayName}`;
+          itemTitle = `${periodLabel} · ${resolvedSplitResidentName}`;
         } else if (item.periodMonths > 1) {
           const endMonth = addMonthsToYearMonth(item.billingMonth, item.periodMonths - 1);
-          itemTitle = `${getCategoryLabel(item.category)} ${item.periodMonths} Bulan (${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(endMonth)}) · ${effectiveAdminResident.displayName}`;
+          itemTitle = `${getCategoryLabel(item.category)} ${item.periodMonths} Bulan (${formatMonthLabel(item.billingMonth)} – ${formatMonthLabel(endMonth)}) · ${resolvedSplitResidentName}`;
         }
 
         const splitTag =
@@ -2359,13 +3091,16 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
             ? `${trimmedItemNotes} (${splitTag})`
             : splitTag
           : trimmedItemNotes;
-        const residentFamStatus = getResidentFamilyStatusForMonth(
-          effectiveAdminResident,
-          item.billingMonth,
-          transactions
-        );
+        const residentFamStatus = effectiveAdminResident
+          ? getResidentFamilyStatusForMonth(
+              effectiveAdminResident,
+              item.billingMonth,
+              adminEditBaseTransactions
+            )
+          : fallbackEditPrimary?.familyStatus;
 
         return {
+          existingTxId: item.existingTxId,
           type: 'income' as const,
           category: item.category,
           title: itemTitle,
@@ -2374,9 +3109,9 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           paymentMethod: adminMethod,
           proofImageData: adminSplitDraft.proofImageData,
           notes: itemNotes,
-          residentUid: effectiveAdminResident.uid,
-          residentName: effectiveAdminResident.displayName,
-          houseBlock: effectiveAdminResident.houseBlock,
+          residentUid: resolvedSplitResidentUid,
+          residentName: resolvedSplitResidentName,
+          houseBlock: resolvedSplitHouseBlock,
           familyStatus: residentFamStatus,
           periodMonths: itemIsIuran ? item.periodMonths : undefined,
           transactionDateIso: customTransactionDateIso,
@@ -2385,6 +3120,25 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
 
       setSubmitting(true);
       try {
+        if (adminEditContext) {
+          if (adminEditContext.mode === 'edit' && onUpdateAdminSplitGroup) {
+            await onUpdateAdminSplitGroup(
+              adminEditContext.splitGroupTxs && adminEditContext.splitGroupTxs.length > 0
+                ? adminEditContext.splitGroupTxs
+                : [adminEditContext.primaryTx],
+              submissionItems
+            );
+          } else if (onAdminCreateTransactionBatch) {
+            await onAdminCreateTransactionBatch(submissionItems);
+          } else {
+            for (const entry of submissionItems) {
+              await onAdminCreateTransaction(entry);
+            }
+          }
+          closeAdminEntryModal();
+          return;
+        }
+
         if (onAdminCreateTransactionBatch) {
           await onAdminCreateTransactionBatch(submissionItems);
         } else {
@@ -2395,8 +3149,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         const accLabel = getPaymentMethodLabel(adminMethod);
         setFormSuccess(
           items.length > 1
-            ? `Penerimaan Pisah (${items.length} kategori · ${effectiveAdminResident.displayName}) via ${accLabel} sebesar ${formatRupiah(totalNominal)} berhasil dicatat.`
-            : `Penerimaan ${getCategoryLabel(submissionItems[0].category)} (${effectiveAdminResident.displayName}) via ${accLabel} sebesar ${formatRupiah(totalNominal)} berhasil dicatat.`
+            ? `Penerimaan Pisah (${items.length} kategori · ${resolvedSplitResidentName}) via ${accLabel} sebesar ${formatRupiah(totalNominal)} berhasil dicatat.`
+            : `Penerimaan ${getCategoryLabel(submissionItems[0].category)} (${resolvedSplitResidentName}) via ${accLabel} sebesar ${formatRupiah(totalNominal)} berhasil dicatat.`
         );
         setAdminResidentUid('');
         setAdminPeriodMonths(1);
@@ -2408,7 +3162,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         setCategoryManuallyEdited(false);
         adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (err) {
-        setFormError(err instanceof Error ? err.message : 'Gagal mencatat transaksi.');
+        setFormError(err instanceof Error ? err.message : 'Gagal menyimpan transaksi.');
         adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       } finally {
         setSubmitting(false);
@@ -2448,8 +3202,12 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       }
       const effectiveCategory: TransactionCategory = adminCategory;
       const residentFamStatus = effectiveAdminResident
-        ? getResidentFamilyStatusForMonth(effectiveAdminResident, adminMonth, transactions)
-        : undefined;
+        ? getResidentFamilyStatusForMonth(
+            effectiveAdminResident,
+            adminMonth,
+            adminEditBaseTransactions
+          )
+        : fallbackEditPrimary?.familyStatus;
       const isCoordinatorExpense = isScopedCoordinator && Boolean(assignedCoordinatorAccount);
       const trimmedAdminNotes = adminNotes.trim();
       let effectiveSubmitMethod: PaymentMethod;
@@ -2465,6 +3223,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           sourceAccountId: resolvedExpenseAccount,
           channel: expensePaymentMethod,
           amount: numAmount,
+          excludeTxIds: adminEditExcludeIds,
           accountsOverride: financialAccounts,
           activitiesOverride: activities,
         });
@@ -2491,19 +3250,62 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         }
       } else {
         const normalizedNonTransferMethod: PaymentMethod =
-          adminMethod === 'transfer' ? 'tunai' : adminMethod;
+          !adminEditContext && adminMethod === 'transfer' ? 'tunai' : adminMethod;
         effectiveSubmitMethod =
           isCoordinatorExpense && assignedCoordinatorAccount
             ? assignedCoordinatorAccount
             : normalizedNonTransferMethod;
         const channelTag =
-          normalizedNonTransferMethod === 'bank' ? 'Via Rekening Bank' : 'Via Tunai';
+          normalizedNonTransferMethod === 'bank' || normalizedNonTransferMethod === 'transfer'
+            ? 'Via Rekening Bank'
+            : 'Via Tunai';
         effectiveSubmitNotes = isCoordinatorExpense
           ? trimmedAdminNotes
             ? `${trimmedAdminNotes} (${channelTag})`
             : channelTag
           : trimmedAdminNotes;
       }
+
+      if (adminEditContext) {
+        const editPayload = {
+          type: adminType as TransactionType,
+          category: effectiveCategory,
+          title: resolvedTitle,
+          amount: numAmount,
+          billingMonth: adminMonth,
+          paymentMethod: effectiveSubmitMethod,
+          notes: effectiveSubmitNotes,
+          proofImageData: adminEditContext.primaryTx.proofImageData || '',
+          status:
+            adminEditContext.mode === 'resubmit'
+              ? canRecordIncomeOrVerify
+                ? ('approved' as TransactionStatus)
+                : adminType === 'income'
+                ? ('pending' as TransactionStatus)
+                : ('approved' as TransactionStatus)
+              : adminEditContext.primaryTx.status,
+          transactionDateIso: customTransactionDateIso,
+          ...(adminType === 'income'
+            ? {
+                residentUid:
+                  effectiveAdminResident?.uid || adminEditContext.primaryTx.residentUid,
+                residentName:
+                  effectiveAdminResident?.displayName || adminEditContext.primaryTx.residentName,
+                houseBlock:
+                  effectiveAdminResident?.houseBlock || adminEditContext.primaryTx.houseBlock,
+                familyStatus: residentFamStatus,
+              }
+            : {}),
+        };
+        if (adminEditContext.mode === 'resubmit' && onResubmitTransaction) {
+          await onResubmitTransaction(adminEditContext.primaryTx, editPayload);
+        } else if (onUpdateTransaction) {
+          await onUpdateTransaction(adminEditContext.primaryTx, editPayload);
+        }
+        closeAdminEntryModal();
+        return;
+      }
+
       await onAdminCreateTransaction({
         type: adminType,
         category: effectiveCategory,
@@ -2535,7 +3337,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       setCategoryManuallyEdited(false);
       adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Gagal mencatat transaksi.');
+      setFormError(err instanceof Error ? err.message : 'Gagal menyimpan transaksi.');
       adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSubmitting(false);
@@ -2571,6 +3373,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   const nextTarget = calculatePeriodDuesTarget(profile, transactions, defaultStartMonth, 1);
                   setDuesFormTab('tunggal');
                   resetAllDuesDrafts(defaultStartMonth, nextTarget.totalAmount);
+                  setAdminEditContext(null);
                   setShowDuesForm(true);
                   setShowAdminEntryForm(false);
                 })
@@ -2595,12 +3398,17 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   setFormSuccess(null);
                   setCategoryManuallyEdited(false);
                   setAccountManuallyEdited(false);
+                  setAdminEditContext(null);
                   if (!showAdminEntryForm) {
                     setAdminResidentUid('');
                     setAdminPeriodMonths(1);
                     setAdminIncomeMode('tunggal');
                     resetAdminSplitDraft(null, getCurrentYearMonth());
                     setTitleManuallyEdited(false);
+                    const now = new Date();
+                    setAdminTxDateText(formatDateDdMmmYy(now));
+                    setAdminTxTimeText(formatTime24h(now));
+                    setAdminTxDateTimeCustom(false);
                     if (isCoordinatorExpenseRestricted) {
                       setAdminType('expense');
                       setAdminMethod('tunai');
@@ -4011,14 +4819,37 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
-                    {adminType === 'transfer'
-                      ? 'Catat Transaksi · Pindah Buku'
-                      : isScopedCoordinator && assignedCoordinatorAccount
-                      ? `Catat Transaksi · ${getCoordinatorActivityMeta(assignedCoordinatorAccount)?.koordLabel || activeAccountMeta.label}`
-                      : `Catat Transaksi · ${activeAccountMeta.label}`}
+                    {(() => {
+                      const actionPrefix = adminEditContext
+                        ? adminEditContext.mode === 'resubmit'
+                          ? 'Kirim Ulang Transaksi'
+                          : 'Edit Transaksi'
+                        : 'Catat Transaksi';
+                      if (adminType === 'transfer') {
+                        return `${actionPrefix} · Pindah Buku`;
+                      }
+                      if (adminType === 'income' && adminIncomeMode === 'pisah') {
+                        return `${actionPrefix} · Penerimaan / Pisah`;
+                      }
+                      if (isScopedCoordinator && assignedCoordinatorAccount) {
+                        return `${actionPrefix} · ${
+                          getCoordinatorActivityMeta(assignedCoordinatorAccount)?.koordLabel ||
+                          activeAccountMeta.label
+                        }`;
+                      }
+                      return `${actionPrefix} · ${activeAccountMeta.label}`;
+                    })()}
                   </h2>
                   <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {adminType === 'transfer'
+                    {adminEditContext
+                      ? adminEditContext.splitGroupTxs && adminEditContext.splitGroupTxs.length > 0
+                        ? `Mengubah ${adminEditContext.splitGroupTxs.length} kategori dalam 1 transaksi Penerimaan Pisah`
+                        : adminType === 'transfer'
+                        ? 'Mengubah detail Pindah Buku pada jendela pencatatan yang sama'
+                        : adminType === 'expense'
+                        ? 'Mengubah detail Pengeluaran pada jendela pencatatan yang sama'
+                        : 'Mengubah detail Penerimaan pada jendela pencatatan yang sama'
+                      : adminType === 'transfer'
                       ? isScopedCoordinator && assignedCoordinatorAccount
                         ? `Pemindahan saldo 1 arah dari ${getPaymentMethodLabel(assignedCoordinatorAccount)} ke Keu. RT`
                         : 'Pemindahan saldo antar akun keuangan (contoh: Keu. RT ↔ Pinjaman / Kegiatan)'
@@ -4031,7 +4862,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => setShowAdminEntryForm(false)}
+                onClick={closeAdminEntryModal}
                 aria-label="Tutup formulir transaksi"
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
               >
@@ -4044,6 +4875,19 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
               className="flex-1 min-h-0 flex flex-col overflow-hidden"
             >
               {/* Frozen 3-Tab Flow Toggle: Penerimaan vs Pengeluaran vs Pindah Buku */}
+              {(() => {
+                const isEditingTransfer = Boolean(
+                  adminEditContext && getSingleTransferDetails(adminEditContext.primaryTx)
+                );
+                const isEditingSplitIncome = Boolean(
+                  adminEditContext?.splitGroupTxs && adminEditContext.splitGroupTxs.length > 0
+                );
+                const lockIncomeTab = isEditingTransfer;
+                const lockExpenseTab = isEditingTransfer || isEditingSplitIncome;
+                const lockTransferTab = Boolean(adminEditContext) && !isEditingTransfer;
+                const lockTunggalTab = isEditingSplitIncome;
+                const lockPisahTab = Boolean(adminEditContext) && !isEditingSplitIncome;
+                return (
               <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
                 <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
                   Jenis Transaksi
@@ -4056,7 +4900,9 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   {canRecordIncomeOrVerify && (
                     <button
                       type="button"
+                      disabled={lockIncomeTab}
                       onClick={() => {
+                        if (lockIncomeTab) return;
                         setFormError(null);
                         setFormSuccess(null);
                         setAdminType('income');
@@ -4079,10 +4925,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           );
                         }
                       }}
-                      className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                         adminType === 'income'
-                          ? 'bg-emerald-700 text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-800 active:text-white'
+                          ? 'bg-emerald-700 text-white shadow-xs cursor-pointer'
+                          : 'text-slate-600 dark:text-slate-300 enabled:cursor-pointer enabled:hover:bg-emerald-700 dark:enabled:hover:bg-emerald-700 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-emerald-800 enabled:active:text-white'
                       }`}
                     >
                       <ArrowDownLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
@@ -4091,7 +4937,9 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   )}
                   <button
                     type="button"
+                    disabled={lockExpenseTab}
                     onClick={() => {
+                      if (lockExpenseTab) return;
                       setFormError(null);
                       setFormSuccess(null);
                       const wasIuranRt = adminType === 'income' && adminCategory === 'iuran_rt';
@@ -4115,10 +4963,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                         if (!titleManuallyEdited) setAdminTitle('');
                       }
                     }}
-                    className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                    className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                       adminType === 'expense'
-                        ? 'bg-rose-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-rose-600 dark:hover:bg-rose-600 hover:text-white dark:hover:text-white active:bg-rose-700 active:text-white'
+                        ? 'bg-rose-600 text-white shadow-xs cursor-pointer'
+                        : 'text-slate-600 dark:text-slate-300 enabled:cursor-pointer enabled:hover:bg-rose-600 dark:enabled:hover:bg-rose-600 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-rose-700 enabled:active:text-white'
                     }`}
                   >
                     <ArrowUpRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
@@ -4126,7 +4974,9 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={lockTransferTab}
                     onClick={() => {
+                      if (lockTransferTab) return;
                       setFormError(null);
                       setFormSuccess(null);
                       if (isScopedCoordinator && assignedCoordinatorAccount) {
@@ -4165,10 +5015,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                       );
                       setAdminType('transfer');
                     }}
-                    className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                    className={`min-h-[42px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-all whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                       adminType === 'transfer'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-blue-600 dark:hover:bg-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs cursor-pointer'
+                        : 'text-slate-600 dark:text-slate-300 enabled:cursor-pointer enabled:hover:bg-blue-600 dark:enabled:hover:bg-blue-600 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-blue-700 enabled:active:text-white'
                     }`}
                   >
                     <ArrowLeftRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
@@ -4185,16 +5035,18 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     <button
                       type="button"
                       role="tab"
+                      disabled={lockTunggalTab}
                       aria-selected={adminIncomeMode === 'tunggal'}
                       onClick={() => {
+                        if (lockTunggalTab) return;
                         setFormError(null);
                         setFormSuccess(null);
                         setAdminIncomeMode('tunggal');
                       }}
-                      className={`min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center transition-all cursor-pointer touch-manipulation select-none ${
+                      className={`min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center transition-all touch-manipulation select-none disabled:opacity-40 disabled:cursor-not-allowed ${
                         adminIncomeMode === 'tunggal'
-                          ? 'bg-emerald-700 text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-800 active:text-white'
+                          ? 'bg-emerald-700 text-white shadow-xs cursor-pointer'
+                          : 'text-slate-600 dark:text-slate-300 enabled:cursor-pointer enabled:hover:bg-emerald-700 dark:enabled:hover:bg-emerald-700 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-emerald-800 enabled:active:text-white'
                       }`}
                     >
                       Tunggal
@@ -4202,8 +5054,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     <button
                       type="button"
                       role="tab"
+                      disabled={lockPisahTab}
                       aria-selected={adminIncomeMode === 'pisah'}
                       onClick={() => {
+                        if (lockPisahTab) return;
                         setFormError(null);
                         setFormSuccess(null);
                         setAdminIncomeMode('pisah');
@@ -4231,10 +5085,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           }));
                         }
                       }}
-                      className={`min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center transition-all cursor-pointer touch-manipulation select-none ${
+                      className={`min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center transition-all touch-manipulation select-none disabled:opacity-40 disabled:cursor-not-allowed ${
                         adminIncomeMode === 'pisah'
-                          ? 'bg-blue-600 text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-blue-600 dark:hover:bg-blue-600 hover:text-white dark:hover:text-white active:bg-blue-700 active:text-white'
+                          ? 'bg-blue-600 text-white shadow-xs cursor-pointer'
+                          : 'text-slate-600 dark:text-slate-300 enabled:cursor-pointer enabled:hover:bg-blue-600 dark:enabled:hover:bg-blue-600 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-blue-700 enabled:active:text-white'
                       }`}
                     >
                       Pisah
@@ -4556,27 +5410,27 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             if (itemIsIuran) {
                               const itemCurrentCoverage = getResidentPaidMonthsCoverage(
                                 selectedAdminResident,
-                                transactions,
+                                adminEditBaseTransactions,
                                 currentMonth
                               );
                               const itemCurrentLedger = calculateResidentLedger(
                                 selectedAdminResident,
-                                transactions,
+                                adminEditBaseTransactions,
                                 currentMonth
                               );
                               const itemTargetLedger = calculateResidentLedger(
                                 selectedAdminResident,
-                                transactions,
+                                adminEditBaseTransactions,
                                 item.billingMonth
                               );
                               const itemSelectedCoverage = getResidentPaidMonthsCoverage(
                                 selectedAdminResident,
-                                transactions,
+                                adminEditBaseTransactions,
                                 item.billingMonth
                               );
                               const itemTarget = calculatePeriodDuesTarget(
                                 selectedAdminResident,
-                                transactions,
+                                adminEditBaseTransactions,
                                 item.billingMonth,
                                 item.periodMonths
                               );
@@ -4584,7 +5438,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                                 parsedItemAmt > 0
                                   ? previewPaymentPeriodCoverage(
                                       selectedAdminResident,
-                                      transactions,
+                                      adminEditBaseTransactions,
                                       item.billingMonth,
                                       parsedItemAmt
                                     )
@@ -4854,11 +5708,26 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     );
                   })()}
               </div>
+                );
+              })()}
 
               <div
                 ref={adminFormScrollRef}
                 className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4"
               >
+                {adminEditContext && (
+                  <div className="rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3.5 py-2.5 text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
+                    <span className="font-bold">
+                      {adminEditContext.mode === 'resubmit'
+                        ? 'Mode Kirim Ulang Transaksi:'
+                        : 'Mode Edit Transaksi:'}
+                    </span>{' '}
+                    {adminEditContext.splitGroupTxs && adminEditContext.splitGroupTxs.length > 0
+                      ? `Anda dapat mengubah, menambah, atau menghapus kategori dalam transaksi Pisah ini (${adminEditContext.splitGroupTxs.length} kategori tersimpan).`
+                      : 'Perubahan yang Anda simpan akan langsung memperbarui transaksi dan saldo akun terkait.'}
+                  </div>
+                )}
+
                 {formError && (
                   <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3.5 text-sm text-red-700 dark:text-red-300">
                     {formError}
@@ -5674,7 +6543,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           itemIsIuran && selectedAdminResident
                             ? getResidentMonthDuesSummary(
                                 selectedAdminResident,
-                                transactions,
+                                adminEditBaseTransactions,
                                 item.billingMonth
                               )
                             : null;
@@ -5763,7 +6632,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                                     if (itemIsIuran && selectedAdminResident) {
                                       const nextTarget = calculatePeriodDuesTarget(
                                         selectedAdminResident,
-                                        transactions,
+                                        adminEditBaseTransactions,
                                         nextMonth,
                                         item.periodMonths
                                       );
@@ -5794,7 +6663,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                                     if (itemIsIuran && selectedAdminResident) {
                                       const nextTarget = calculatePeriodDuesTarget(
                                         selectedAdminResident,
-                                        transactions,
+                                        adminEditBaseTransactions,
                                         item.billingMonth,
                                         nextPeriod
                                       );
@@ -6315,10 +7184,16 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           />
                         ) : (
                           <DownwardSelect
-                            value="tunai"
+                            value={
+                              adminEditContext
+                                ? adminMethod === 'transfer'
+                                  ? 'transfer'
+                                  : 'tunai'
+                                : 'tunai'
+                            }
                             ariaLabel="Metode Pembayaran"
                             onChange={(val) => {
-                              if (val === 'transfer') return;
+                              if (!adminEditContext && val === 'transfer') return;
                               const nextMethod = val as PaymentMethod;
                               const nextAcc = normalizeTransferAccount(nextMethod);
                               setAdminMethod(nextMethod);
@@ -6337,7 +7212,11 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                               }
                             }}
                             options={[
-                              { value: 'transfer', label: 'Transfer', disabled: true },
+                              {
+                                value: 'transfer',
+                                label: 'Transfer',
+                                disabled: !adminEditContext,
+                              },
                               { value: 'tunai', label: 'Tunai' },
                             ]}
                             className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
@@ -6472,28 +7351,46 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                 ) : (
                   <span />
                 )}
-                <button
-                  type="submit"
-                  disabled={
-                    submitting ||
-                    (adminType === 'income' && !selectedAdminResident) ||
-                    isInsufficientSourceBalance
-                  }
-                  onClick={() => triggerActionClick('simpan', () => {})}
-                  className={`min-h-[44px] px-5 sm:px-6 rounded-xl border text-sm font-semibold transition-all cursor-pointer touch-manipulation select-none enabled:active:scale-[0.98] disabled:opacity-55 disabled:cursor-not-allowed ${
-                    clickedAction === 'simpan' || submitting
-                      ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
-                      : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white enabled:hover:bg-emerald-700 dark:enabled:hover:bg-emerald-700 enabled:hover:border-emerald-700 dark:enabled:hover:border-emerald-700 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-emerald-700 dark:enabled:active:bg-emerald-700 enabled:active:border-emerald-700 dark:enabled:active:border-emerald-700 enabled:active:text-white dark:enabled:active:text-white'
-                  }`}
-                >
-                  {adminType === 'transfer'
-                    ? submitting
-                      ? 'Memproses...'
-                      : 'Pindah Buku'
-                    : submitting
-                    ? 'Menyimpan...'
-                    : 'Simpan Transaksi'}
-                </button>
+                <div className="flex items-center gap-2 ml-auto">
+                  {adminEditContext && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={closeAdminEntryModal}
+                      className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/40 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Batal
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={
+                      submitting ||
+                      (adminType === 'income' && !selectedAdminResident && !adminEditContext) ||
+                      isInsufficientSourceBalance
+                    }
+                    onClick={() => triggerActionClick('simpan', () => {})}
+                    className={`min-h-[44px] px-5 sm:px-6 rounded-xl border text-sm font-semibold transition-all cursor-pointer touch-manipulation select-none enabled:active:scale-[0.98] disabled:opacity-55 disabled:cursor-not-allowed ${
+                      clickedAction === 'simpan' || submitting
+                        ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                        : 'bg-white dark:bg-slate-800/40 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white enabled:hover:bg-emerald-700 dark:enabled:hover:bg-emerald-700 enabled:hover:border-emerald-700 dark:enabled:hover:border-emerald-700 enabled:hover:text-white dark:enabled:hover:text-white enabled:active:bg-emerald-700 dark:enabled:active:bg-emerald-700 enabled:active:border-emerald-700 dark:enabled:active:border-emerald-700 enabled:active:text-white dark:enabled:active:text-white'
+                    }`}
+                  >
+                    {adminEditContext
+                      ? submitting
+                        ? 'Menyimpan...'
+                        : adminEditContext.mode === 'resubmit'
+                        ? 'Kirim Ulang Transaksi'
+                        : 'Simpan Perubahan'
+                      : adminType === 'transfer'
+                      ? submitting
+                        ? 'Memproses...'
+                        : 'Pindah Buku'
+                      : submitting
+                      ? 'Menyimpan...'
+                      : 'Simpan Transaksi'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -6882,9 +7779,14 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     !isSettledMonth &&
                     (txLedger?.status === 'kurang_bayar' || tx.status === 'kurang_bayar');
 
-                  const matchedActivity = isBendahara ? findActivityForTransaction(tx) : null;
+                  const canUsePindahBukuShortcut = isBendahara || isFullAdmin;
+                  const matchedActivity = canUsePindahBukuShortcut
+                    ? findActivityForTransaction(tx)
+                    : null;
                   const showPindahBukuBtn =
-                    !isCancelledOrRejected && isBendahara && isActivityCategoryTransaction(tx);
+                    !isCancelledOrRejected &&
+                    canUsePindahBukuShortcut &&
+                    isActivityCategoryTransaction(tx);
 
                   return (
                     <div
@@ -7229,20 +8131,51 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         const targetSummary = accountSummaries.allById[editingOpeningAccount];
         if (!targetSummary) return null;
         const targetDisplayLabel = targetSummary.meta.label;
-        const parsedNextOpening =
-          openingAmount.trim() === '' ? 0 : parseNominalInput(openingAmount);
+        const isKeuRtSplit = editingOpeningAccount === 'keu_rt';
+        const keuRtOpeningPrev = isKeuRtSplit ? getKeuRtOpeningBreakdown() : null;
+        const existingOpeningTx = isKeuRtSplit
+          ? keuRtOpeningPrev?.tunaiTx || keuRtOpeningPrev?.bankTx || keuRtOpeningPrev?.legacyTx
+          : transactions.find((t) => t.id === getOpeningBalanceRecordId(editingOpeningAccount));
+
+        const parsedNextTunai =
+          openingTunaiAmount.trim() === '' ? 0 : parseNominalInput(openingTunaiAmount);
+        const parsedNextTransfer =
+          openingTransferAmount.trim() === '' ? 0 : parseNominalInput(openingTransferAmount);
+        const parsedNextOpening = isKeuRtSplit
+          ? parsedNextTunai + parsedNextTransfer
+          : openingAmount.trim() === ''
+          ? 0
+          : parseNominalInput(openingAmount);
+
         const projectedBalance =
           targetSummary.balance - targetSummary.openingBalance + parsedNextOpening;
+        const projectedKeuRtTunai = isKeuRtSplit
+          ? keuRtBreakdown.tunaiBalance - (keuRtOpeningPrev?.tunai || 0) + parsedNextTunai
+          : 0;
+        const projectedKeuRtBank = isKeuRtSplit
+          ? keuRtBreakdown.transferBalance - (keuRtOpeningPrev?.bank || 0) + parsedNextTransfer
+          : 0;
+
+        const resetOpeningDateTime = () => {
+          const base = resolveTransactionDate(existingOpeningTx?.createdAt) ?? new Date();
+          setOpeningDateText(formatDateDdMmmYy(base));
+          setOpeningTimeText(formatTime24h(base));
+          setOpeningDateTimeCustom(false);
+        };
 
         return (
           <div
             role="dialog"
             aria-modal="true"
             aria-label={`Edit Saldo Awal ${targetDisplayLabel}`}
+            onClick={() => !savingOpening && setEditingOpeningAccount(null)}
             className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs sm:p-4 overscroll-contain touch-none"
           >
-            <div className="max-w-md w-full rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto">
-              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-lg w-full max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
                     {renderAccountIcon(editingOpeningAccount, 'w-4 h-4')}
@@ -7267,63 +8200,184 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={(e) => void handleOpeningBalanceSubmit(e)} className="p-5 pb-safe space-y-4">
-                {openingError && (
-                  <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs sm:text-sm text-red-700 dark:text-red-300">
-                    {openingError}
-                  </div>
-                )}
+              <form
+                onSubmit={(e) => void handleOpeningBalanceSubmit(e)}
+                className="flex-1 min-h-0 flex flex-col overflow-hidden"
+              >
+                <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain touch-pan-y p-5 space-y-4">
+                  {openingError && (
+                    <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs sm:text-sm text-red-700 dark:text-red-300">
+                      {openingError}
+                    </div>
+                  )}
 
-                <div>
-                  <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                    Nominal Saldo Awal (Rp)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="0"
-                    value={openingAmount}
-                    onChange={(e) => {
-                      const digits = e.target.value.replace(/\D/g, '');
-                      setOpeningAmount(digits ? formatNominalInput(digits) : '');
+                  <IndonesianDateTimePicker
+                    dateText={openingDateText}
+                    timeText={openingTimeText}
+                    isCustom={openingDateTimeCustom}
+                    onDateTextChange={(nextText) => {
+                      setOpeningDateText(nextText);
+                      setOpeningDateTimeCustom(true);
                     }}
-                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                    onTimeTextChange={(nextText) => {
+                      setOpeningTimeText(nextText);
+                      setOpeningDateTimeCustom(true);
+                    }}
+                    onResetToNow={resetOpeningDateTime}
                   />
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    Isi 0 atau kosongkan untuk menghapus saldo awal akun ini.
-                  </p>
-                </div>
 
-                <div>
-                  <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                    Catatan (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={250}
-                    value={openingNotes}
-                    onChange={(e) => setOpeningNotes(e.target.value)}
-                    placeholder={`Contoh: Saldo awal ${targetDisplayLabel} hasil serah terima kas`}
-                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                  />
-                </div>
+                  {isKeuRtSplit ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="min-w-0">
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Saldo Awal Tunai (Rp)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            placeholder="0"
+                            value={openingTunaiAmount}
+                            onChange={(e) => {
+                              const digits = e.target.value.replace(/\D/g, '');
+                              setOpeningTunaiAmount(digits ? formatNominalInput(digits) : '');
+                            }}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Saldo Awal Bank / Transfer (Rp)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            placeholder="0"
+                            value={openingTransferAmount}
+                            onChange={(e) => {
+                              const digits = e.target.value.replace(/\D/g, '');
+                              setOpeningTransferAmount(digits ? formatNominalInput(digits) : '');
+                            }}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pisahkan nominal saldo awal Tunai dan Bank/Transfer. Isi 0 atau kosongkan keduanya untuk menghapus saldo awal akun ini.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="min-w-0">
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Metode Pembayaran
+                          </label>
+                          <DownwardSelect
+                            value={openingPaymentMethod}
+                            ariaLabel="Metode Pembayaran Saldo Awal"
+                            onChange={(val) =>
+                              setOpeningPaymentMethod(val === 'transfer' ? 'transfer' : 'tunai')
+                            }
+                            options={[
+                              { value: 'tunai', label: 'Tunai' },
+                              { value: 'transfer', label: 'Transfer' },
+                            ]}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Nominal Saldo Awal (Rp)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            placeholder="0"
+                            value={openingAmount}
+                            onChange={(e) => {
+                              const digits = e.target.value.replace(/\D/g, '');
+                              setOpeningAmount(digits ? formatNominalInput(digits) : '');
+                            }}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Isi 0 atau kosongkan untuk menghapus saldo awal akun ini.
+                      </p>
+                    </div>
+                  )}
 
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 space-y-1 text-xs">
-                  <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                    <span>Saldo Awal Sebelumnya</span>
-                    <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
-                      {formatRupiah(targetSummary.openingBalance)}
-                    </span>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                      Catatan (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={250}
+                      value={openingNotes}
+                      onChange={(e) => setOpeningNotes(e.target.value)}
+                      placeholder={`Contoh: Saldo awal ${targetDisplayLabel} hasil serah terima kas`}
+                      className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                    />
                   </div>
-                  <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                    <span>Proyeksi {targetSummary.meta.balanceLabel}</span>
-                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {formatRupiah(projectedBalance)}
-                    </span>
+
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 text-xs">
+                    {isKeuRtSplit ? (
+                      <>
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                          <span>Saldo Awal Sebelumnya</span>
+                          <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                            {formatRupiah(targetSummary.openingBalance)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-[11px]">
+                          <span>↳ Tunai / Bank Sebelumnya</span>
+                          <span className="font-mono-num tabular-nums">
+                            {formatRupiah(keuRtOpeningPrev?.tunai || 0)} /{' '}
+                            {formatRupiah(keuRtOpeningPrev?.bank || 0)}
+                          </span>
+                        </div>
+                        <div className="pt-1 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-slate-600 dark:text-slate-400">
+                          <span>Proyeksi {targetDisplayLabel} (Tunai)</span>
+                          <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                            {formatRupiah(projectedKeuRtTunai)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                          <span>Proyeksi {targetDisplayLabel} (Bank)</span>
+                          <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                            {formatRupiah(projectedKeuRtBank)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-slate-700 dark:text-slate-300 font-semibold">
+                          <span>Proyeksi Total {targetSummary.meta.balanceLabel}</span>
+                          <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {formatRupiah(projectedBalance)}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                          <span>Saldo Awal Sebelumnya</span>
+                          <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                            {formatRupiah(targetSummary.openingBalance)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                          <span>Proyeksi {targetSummary.meta.balanceLabel}</span>
+                          <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {formatRupiah(projectedBalance)}
+                          </span>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex justify-end gap-2.5 pt-1">
+                <div className="px-5 py-3.5 pb-safe border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex justify-end gap-2.5 shrink-0">
                   <CancelButton
                     disabled={savingOpening}
                     onClick={() => setEditingOpeningAccount(null)}
@@ -7345,11 +8399,16 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         );
       })()}
 
-      {/* Edit Transaction Modal */}
+      {/* Edit / Resubmit Transaction Modal — Aligned with Catat Transaksi */}
       {editingTx && (() => {
+        const isSingleTransferEdit =
+          editingTx.category === 'pindah_buku' && Boolean(getSingleTransferDetails(editingTx));
         const isSpecialTransferOrOpening =
           isInternalTransferCategory(editingTx.category) || editingTx.category === 'saldo_awal';
         const canSwitchFlowType = canRecordIncomeOrVerify && !isSpecialTransferOrOpening;
+        const editExcludeIds = editTxMode === 'edit' ? [editingTx.id] : undefined;
+        const parsedEditAmount = parseNominalInput(editTxAmount);
+
         const editCategoryGroupsRaw =
           editTxType === 'income'
             ? adminIncomeCategoryGroups
@@ -7384,6 +8443,127 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
               ]
             : editCategoryGroups;
 
+        const effectiveEditExpenseSourceAccount: TransferAccountId =
+          isScopedCoordinator && assignedCoordinatorAccount
+            ? assignedCoordinatorAccount
+            : editExpenseSourceAccount;
+        const editActiveAccountMeta = getTransferAccountMeta(
+          editTxType === 'expense' && !isSpecialTransferOrOpening
+            ? effectiveEditExpenseSourceAccount
+            : editTxPaymentMethod
+        );
+
+        const editKeuRtBreakdown = getAccountMethodBalanceBreakdown(transactions, 'keu_rt', {
+          excludeTxIds: editExcludeIds,
+          accountsOverride: financialAccounts,
+          activitiesOverride: activities,
+        });
+
+        const editExpenseSourceBreakdown = getAccountMethodBalanceBreakdown(
+          transactions,
+          effectiveEditExpenseSourceAccount,
+          {
+            excludeTxIds: editExcludeIds,
+            accountsOverride: financialAccounts,
+            activitiesOverride: activities,
+          }
+        );
+        const editEffectiveStatus = canRecordIncomeOrVerify ? editTxStatus : editingTx.status;
+        const editExpenseBalanceCheck = validateSourceAccountBalance({
+          transactions,
+          sourceAccountId: effectiveEditExpenseSourceAccount,
+          channel: editExpensePaymentMethod,
+          amount:
+            editEffectiveStatus === 'approved' || editEffectiveStatus === 'kurang_bayar'
+              ? parsedEditAmount
+              : 0,
+          excludeTxIds: editExcludeIds,
+          accountsOverride: financialAccounts,
+          activitiesOverride: activities,
+        });
+
+        const effectiveEditTransferFromEndpoint: TransferEndpointId =
+          isScopedCoordinator && assignedCoordinatorAccount
+            ? assignedCoordinatorAccount
+            : editTransferFrom;
+        const effectiveEditTransferToEndpoint: TransferEndpointId =
+          isScopedCoordinator && assignedCoordinatorAccount ? 'keu_rt' : editTransferTo;
+        const editTransferFromParsed = parseTransferEndpoint(effectiveEditTransferFromEndpoint);
+        const editTransferToParsed = parseTransferEndpoint(effectiveEditTransferToEndpoint);
+        const effectiveEditTransferFromAccount: TransferAccountId =
+          editTransferFromParsed.accountId;
+        const effectiveEditTransferToAccount: TransferAccountId = editTransferToParsed.accountId;
+        const editTransferFromKind =
+          accountSummaries.allById[effectiveEditTransferFromAccount]?.meta.kind;
+        const effectiveEditTransferFromChannel: 'tunai' | 'transfer' =
+          editTransferFromParsed.fixedChannel ??
+          (editTransferFromKind === 'receivable' || editTransferFromKind === 'liability'
+            ? editTransferToParsed.fixedChannel
+            : null) ??
+          editTransferPaymentMethod;
+        const effectiveEditTransferToChannel: 'tunai' | 'transfer' =
+          editTransferToParsed.fixedChannel ?? effectiveEditTransferFromChannel;
+        const isEditKeuRtInternalTransfer =
+          effectiveEditTransferFromAccount === 'keu_rt' &&
+          effectiveEditTransferToAccount === 'keu_rt' &&
+          effectiveEditTransferFromChannel !== effectiveEditTransferToChannel;
+
+        const editTransferSpecs = getTransferLegSpecs(
+          effectiveEditTransferFromAccount,
+          effectiveEditTransferToAccount,
+          parsedEditAmount,
+          {
+            fromChannel:
+              effectiveEditTransferFromAccount === 'keu_rt'
+                ? effectiveEditTransferFromChannel
+                : undefined,
+            toChannel:
+              effectiveEditTransferToAccount === 'keu_rt'
+                ? effectiveEditTransferToChannel
+                : undefined,
+          }
+        );
+        const editTransferSourceBreakdown = getAccountMethodBalanceBreakdown(
+          transactions,
+          effectiveEditTransferFromAccount,
+          {
+            excludeTxIds: editExcludeIds,
+            accountsOverride: financialAccounts,
+            activitiesOverride: activities,
+          }
+        );
+        const editTransferDestBreakdown = getAccountMethodBalanceBreakdown(
+          transactions,
+          effectiveEditTransferToAccount,
+          {
+            excludeTxIds: editExcludeIds,
+            accountsOverride: financialAccounts,
+            activitiesOverride: activities,
+          }
+        );
+        const editTransferBalanceCheck = validateSourceAccountBalance({
+          transactions,
+          sourceAccountId: effectiveEditTransferFromAccount,
+          channel: effectiveEditTransferFromChannel,
+          amount: parsedEditAmount,
+          excludeTxIds: editExcludeIds,
+          enforceForDelta: editTransferSpecs.fromDelta < 0 ? 'negative' : 'none',
+          accountsOverride: financialAccounts,
+          activitiesOverride: activities,
+        });
+
+        const isEditInsufficientSourceBalance =
+          !savingEditTx &&
+          parsedEditAmount > 0 &&
+          ((isSingleTransferEdit && !editTransferBalanceCheck.sufficient) ||
+            (!isSingleTransferEdit &&
+              !isSpecialTransferOrOpening &&
+              editTxType === 'expense' &&
+              !editExpenseBalanceCheck.sufficient));
+
+        const editIncomeMethodIsKeuRt =
+          normalizeTransferAccount(editTxPaymentMethod) === 'keu_rt';
+
         const editAccountGroups =
           isScopedCoordinator && assignedCoordinatorAccount
             ? [
@@ -7400,12 +8580,10 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
             : [
                 {
                   label: 'AKUN KEUANGAN',
-                  options: [
-                    ...accountSummaries.accounts.map((acc) => ({
-                      value: acc.meta.id,
-                      label: acc.meta.label,
-                    })),
-                  ],
+                  options: accountSummaries.accounts.map((acc) => ({
+                    value: acc.meta.id,
+                    label: acc.meta.label,
+                  })),
                 },
                 ...(accountSummaries.coordinatorAccounts.length > 0
                   ? [
@@ -7420,6 +8598,51 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                   : []),
               ];
 
+        const editExpenseSourceGroups =
+          isScopedCoordinator && assignedCoordinatorAccount
+            ? [
+                {
+                  label: 'AKUN KEGIATAN KOORDINATOR',
+                  options: [
+                    {
+                      value: assignedCoordinatorAccount,
+                      label: `${getPaymentMethodLabel(assignedCoordinatorAccount)} (${formatRupiah(
+                        accountSummaries.allById[assignedCoordinatorAccount]?.balance || 0
+                      )})`,
+                    },
+                  ],
+                },
+              ]
+            : [
+                {
+                  label: 'AKUN KEUANGAN',
+                  options: accountSummaries.accounts.map((acc) => ({
+                    value: acc.meta.id,
+                    label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                  })),
+                },
+                ...(accountSummaries.coordinatorAccounts.length > 0
+                  ? [
+                      {
+                        label: 'AKUN KEGIATAN',
+                        options: accountSummaries.coordinatorAccounts.map((coord) => ({
+                          value: coord.meta.id,
+                          label: `${coord.meta.label} (${formatRupiah(coord.balance)})`,
+                        })),
+                      },
+                    ]
+                  : []),
+              ];
+
+        const resetEditTxDateTimeToOriginalOrNow = () => {
+          const base =
+            (editTxMode === 'edit' ? resolveTransactionDate(editingTx.createdAt) : null) ??
+            new Date();
+          setEditTxDateText(formatDateDdMmmYy(base));
+          setEditTxTimeText(formatTime24h(base));
+          setEditTxDateTimeCustom(false);
+        };
+
         return (
           <div
             role="dialog"
@@ -7430,34 +8653,54 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="max-w-lg w-full max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto"
+              className="max-w-xl w-full max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden touch-auto"
             >
               <div className="sm:hidden pt-3 pb-1 flex justify-center shrink-0">
                 <span className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
               </div>
-              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                      {editTxMode === 'resubmit' ? 'Kirim Ulang Transaksi' : 'Edit Transaksi'}
-                    </h3>
-                    {editTxMode === 'resubmit' && (
-                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10px] font-bold leading-none shrink-0">
-                        Pembaruan
-                      </span>
+
+              {/* Header — Mirrors Catat Transaksi */}
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      isSingleTransferEdit
+                        ? 'bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-400'
+                        : editTxType === 'income'
+                        ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400'
+                        : 'bg-rose-100 dark:bg-rose-950/80 text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {isSingleTransferEdit ? (
+                      <ArrowLeftRight className="w-4 h-4" />
+                    ) : (
+                      renderAccountIcon(editActiveAccountMeta.id, 'w-4 h-4')
                     )}
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {editingTx.residentName} · {editingTx.houseBlock} ·{' '}
-                    {formatTimestamp(editingTx.createdAt)}
-                  </p>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {editTxMode === 'resubmit' ? 'Kirim Ulang' : 'Edit Transaksi'} ·{' '}
+                        {isSingleTransferEdit ? 'Pindah Buku' : editActiveAccountMeta.label}
+                      </h3>
+                      {editTxMode === 'resubmit' && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10px] font-bold leading-none shrink-0">
+                          Pembaruan
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {editingTx.residentName} · {editingTx.houseBlock} ·{' '}
+                      {formatTimestamp(editingTx.createdAt)}
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
                   disabled={savingEditTx}
                   onClick={() => setEditingTx(null)}
                   aria-label="Tutup form transaksi"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 disabled:opacity-50"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -7465,220 +8708,1072 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
 
               <form
                 onSubmit={(e) => void handleEditTransactionSubmit(e)}
-                className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-5 pb-safe space-y-4"
+                className="flex-1 min-h-0 flex flex-col overflow-hidden"
               >
-                <div className="rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/80 p-3 text-xs text-sky-800 dark:text-sky-200 leading-relaxed">
-                  {editTxMode === 'resubmit'
-                    ? 'Transaksi sebelumnya tetap tercatat di riwayat. Transaksi kirim ulang ini akan ditambahkan dengan label Pembaruan di Kas & Iuran, Beranda, dan Laporan.'
-                    : 'Perubahan transaksi ini akan langsung diperbarui di Kas & Iuran, Beranda, dan Laporan.'}
-                </div>
-
-                {editTxError && (
-                  <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs sm:text-sm text-red-700 dark:text-red-300">
-                    {editTxError}
-                  </div>
-                )}
-
+                {/* Frozen Flow Toggle Header (when applicable) */}
                 {canSwitchFlowType && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+                    <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
                       Jenis Transaksi
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {(['income', 'expense'] as const).map((flow) => (
-                        <button
-                          key={flow}
-                          type="button"
-                          onClick={() => {
-                            setEditTxType(flow);
-                            const nextGroups =
-                              flow === 'income'
-                                ? adminIncomeCategoryGroups
-                                : adminExpenseCategoryGroups;
-                            const firstCat = nextGroups[0]?.items[0]?.id;
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditTxError(null);
+                          setEditTxType('income');
+                          const isValidIncomeCat = adminIncomeCategoryGroups.some((g) =>
+                            g.items.some((item) => item.id === editTxCategory)
+                          );
+                          if (!isValidIncomeCat) {
+                            const firstCat = adminIncomeCategoryGroups[0]?.items[0]?.id;
                             if (firstCat) setEditTxCategory(firstCat);
-                          }}
-                          className={`min-h-[42px] px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-                            editTxType === flow
-                              ? flow === 'income'
-                                ? 'bg-emerald-700 border-emerald-700 text-white'
-                                : 'bg-red-600 border-red-600 text-white'
-                              : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          {flow === 'income' ? 'Penerimaan' : 'Pengeluaran'}
-                        </button>
-                      ))}
+                          }
+                        }}
+                        className={`min-h-[42px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                          editTxType === 'income'
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-700 hover:text-white'
+                        }`}
+                      >
+                        <ArrowDownLeft className="w-4 h-4 shrink-0" />
+                        <span>Penerimaan</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditTxError(null);
+                          setEditTxType('expense');
+                          const isValidExpenseCat = adminExpenseCategoryGroups.some((g) =>
+                            g.items.some((item) => item.id === editTxCategory)
+                          );
+                          if (!isValidExpenseCat) {
+                            const firstCat = adminExpenseCategoryGroups[0]?.items[0]?.id;
+                            if (firstCat) setEditTxCategory(firstCat);
+                          }
+                        }}
+                        className={`min-h-[42px] px-3 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                          editTxType === 'expense'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-rose-600 hover:text-white'
+                        }`}
+                      >
+                        <ArrowUpRight className="w-4 h-4 shrink-0" />
+                        <span>Pengeluaran</span>
+                      </button>
                     </div>
                   </div>
                 )}
 
-                {!isSpecialTransferOrOpening && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Kategori Transaksi
-                    </label>
-                    <DownwardSelect
-                      value={editTxCategory}
-                      onChange={(val) => setEditTxCategory(val as TransactionCategory)}
-                      ariaLabel="Kategori Transaksi"
-                      groups={editCategoryGroupsWithCurrent}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                    />
+                {/* Scrollable Body */}
+                <div
+                  ref={editFormScrollRef}
+                  className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4"
+                >
+                  <div className="rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/80 px-3.5 py-2.5 text-xs text-sky-800 dark:text-sky-200 leading-relaxed">
+                    {editTxMode === 'resubmit'
+                      ? 'Transaksi sebelumnya tetap tercatat di riwayat. Transaksi kirim ulang ini akan ditambahkan dengan label Pembaruan di Kas & Iuran, Beranda, dan Laporan.'
+                      : 'Perubahan transaksi ini akan langsung diperbarui di Kas & Iuran, Beranda, dan Laporan.'}
                   </div>
-                )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Nama / Keterangan Transaksi
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={120}
-                    value={editTxTitle}
-                    onChange={(e) => setEditTxTitle(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                  />
-                </div>
+                  {editTxError && (
+                    <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3.5 text-sm text-red-700 dark:text-red-300">
+                      {editTxError}
+                    </div>
+                  )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Nominal (Rp)
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      value={editTxAmount}
-                      onChange={(e) => {
-                        const digits = e.target.value.replace(/\D/g, '');
-                        setEditTxAmount(digits ? formatNominalInput(digits) : '');
+                  {canSetCustomTransactionDateTime && (
+                    <IndonesianDateTimePicker
+                      dateText={editTxDateText}
+                      timeText={editTxTimeText}
+                      isCustom={editTxDateTimeCustom}
+                      onDateTextChange={(nextText, parsed: ParsedCalendarDate | null) => {
+                        setEditTxDateText(nextText);
+                        setEditTxDateTimeCustom(true);
+                        if (parsed && (isSingleTransferEdit || editTxType === 'expense')) {
+                          setEditTxBillingMonth(
+                            `${parsed.year}-${String(parsed.month).padStart(2, '0')}`
+                          );
+                        }
                       }}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                      onTimeTextChange={(nextText, _parsed: ParsedTime24h | null) => {
+                        setEditTxTimeText(nextText);
+                        setEditTxDateTimeCustom(true);
+                      }}
+                      onResetToNow={resetEditTxDateTimeToOriginalOrNow}
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Periode Bulan
-                    </label>
-                    <input
-                      type="month"
-                      required
-                      value={editTxBillingMonth}
-                      onChange={(e) => setEditTxBillingMonth(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                    />
-                  </div>
-                </div>
+                  )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Akun / Metode Pembayaran
-                    </label>
-                    <DownwardSelect
-                      value={editTxPaymentMethod}
-                      onChange={(val) => setEditTxPaymentMethod(val as PaymentMethod)}
-                      ariaLabel="Akun atau Metode Pembayaran"
-                      groups={editAccountGroups}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                    />
-                  </div>
+                  {isSingleTransferEdit ? (
+                    <>
+                      {/* Pindah Buku Edit Layout — Identical to Catat Transaksi */}
+                      <div className="grid grid-cols-1 sm:grid-cols-11 gap-3 items-end">
+                        <div className="sm:col-span-5">
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Dari Akun (Sumber)
+                          </label>
+                          {isScopedCoordinator && assignedCoordinatorAccount ? (
+                            <div className="w-full min-h-[46px] px-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/40 text-slate-900 dark:text-slate-100 text-sm font-semibold flex items-center justify-between gap-2">
+                              <span className="truncate">
+                                {getPaymentMethodLabel(assignedCoordinatorAccount)}
+                              </span>
+                              <span className="font-mono-num text-xs text-indigo-700 dark:text-indigo-300 shrink-0">
+                                {formatRupiah(editTransferSourceBreakdown.totalBalance)}
+                              </span>
+                            </div>
+                          ) : (
+                            <DownwardSelect
+                              value={editTransferFrom}
+                              ariaLabel="Dari Akun"
+                              onChange={(val) => {
+                                const nextFrom = val as TransferEndpointId;
+                                setEditTxError(null);
+                                setEditTransferFrom(nextFrom);
+                                if (nextFrom === 'keu_rt_bank') {
+                                  setEditTransferPaymentMethod('transfer');
+                                } else if (nextFrom === 'keu_rt_tunai') {
+                                  setEditTransferPaymentMethod('tunai');
+                                }
+                                if (nextFrom === editTransferTo) {
+                                  const fallbackTo: TransferEndpointId =
+                                    nextFrom === 'keu_rt_bank'
+                                      ? 'keu_rt_tunai'
+                                      : nextFrom === 'keu_rt_tunai'
+                                      ? 'keu_rt_bank'
+                                      : allTransferEndpointIds.find((id) => id !== nextFrom) ||
+                                        'keu_rt_tunai';
+                                  setEditTransferTo(fallbackTo);
+                                }
+                              }}
+                              groups={[
+                                {
+                                  label: 'AKUN KEUANGAN',
+                                  options: [
+                                    ...(accountSummaries.byId['keu_rt']
+                                      ? [
+                                          {
+                                            value: 'keu_rt_bank',
+                                            label: `Keu. RT · Bank (${formatRupiah(
+                                              editKeuRtBreakdown.transferBalance
+                                            )})`,
+                                          },
+                                          {
+                                            value: 'keu_rt_tunai',
+                                            label: `Keu. RT · Tunai (${formatRupiah(
+                                              editKeuRtBreakdown.tunaiBalance
+                                            )})`,
+                                          },
+                                        ]
+                                      : []),
+                                    ...accountSummaries.accounts
+                                      .filter((acc) => acc.meta.id !== 'keu_rt')
+                                      .map((acc) => ({
+                                        value: acc.meta.id,
+                                        label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                                      })),
+                                  ],
+                                },
+                                ...(accountSummaries.coordinatorAccounts.length > 0
+                                  ? [
+                                      {
+                                        label: 'AKUN KEGIATAN',
+                                        options: accountSummaries.coordinatorAccounts.map(
+                                          (coord) => ({
+                                            value: coord.meta.id,
+                                            label: `${coord.meta.label} (${formatRupiah(
+                                              coord.balance
+                                            )})`,
+                                          })
+                                        ),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                            />
+                          )}
+                        </div>
 
-                  {canRecordIncomeOrVerify && !isSpecialTransferOrOpening && editTxMode === 'edit' && (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                        Status Transaksi
-                      </label>
-                      <DownwardSelect
-                        value={editTxStatus}
-                        onChange={(val) => setEditTxStatus(val as TransactionStatus)}
-                        ariaLabel="Status Transaksi"
-                        options={[
-                          { value: 'approved', label: 'Disetujui / Lunas' },
-                          { value: 'pending', label: 'Menunggu Verifikasi' },
-                          { value: 'kurang_bayar', label: 'Kurang Bayar' },
-                        ]}
-                        className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
-                      />
-                    </div>
+                        <div className="sm:col-span-1 flex justify-center">
+                          {isScopedCoordinator && assignedCoordinatorAccount ? (
+                            <div
+                              aria-hidden="true"
+                              title="Transfer 1 arah ke Keu. RT"
+                              className="h-10 w-10 sm:h-[46px] sm:w-[46px] rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0"
+                            >
+                              <ArrowUpRight className="w-4 h-4" />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const prevFrom = editTransferFrom;
+                                const prevTo = editTransferTo;
+                                setEditTransferFrom(prevTo);
+                                setEditTransferTo(prevFrom);
+                                if (prevTo === 'keu_rt_bank') {
+                                  setEditTransferPaymentMethod('transfer');
+                                } else if (prevTo === 'keu_rt_tunai') {
+                                  setEditTransferPaymentMethod('tunai');
+                                }
+                              }}
+                              title="Tukar akun asal & tujuan"
+                              aria-label="Tukar akun asal dan tujuan"
+                              className="h-10 w-10 sm:h-[46px] sm:w-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-600 hover:border-blue-600 hover:text-white text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                            >
+                              <ArrowLeftRight className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="sm:col-span-5">
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Ke Akun (Tujuan)
+                          </label>
+                          {isScopedCoordinator && assignedCoordinatorAccount ? (
+                            <div className="w-full min-h-[46px] px-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/40 text-slate-900 dark:text-slate-100 text-sm font-semibold flex items-center justify-between gap-2">
+                              <span className="truncate">Keu. RT</span>
+                              <span className="font-mono-num text-xs text-emerald-700 dark:text-emerald-300 shrink-0">
+                                {formatRupiah(editKeuRtBreakdown.totalBalance)}
+                              </span>
+                            </div>
+                          ) : (
+                            <DownwardSelect
+                              value={editTransferTo}
+                              ariaLabel="Ke Akun"
+                              onChange={(val) => {
+                                const nextTo = val as TransferEndpointId;
+                                setEditTxError(null);
+                                setEditTransferTo(nextTo);
+                                if (nextTo === 'keu_rt_bank') {
+                                  setEditTransferPaymentMethod('transfer');
+                                } else if (nextTo === 'keu_rt_tunai') {
+                                  setEditTransferPaymentMethod('tunai');
+                                }
+                                if (nextTo === editTransferFrom) {
+                                  const fallbackFrom: TransferEndpointId =
+                                    nextTo === 'keu_rt_bank'
+                                      ? 'keu_rt_tunai'
+                                      : nextTo === 'keu_rt_tunai'
+                                      ? 'keu_rt_bank'
+                                      : allTransferEndpointIds.find((id) => id !== nextTo) ||
+                                        'keu_rt_bank';
+                                  setEditTransferFrom(fallbackFrom);
+                                }
+                              }}
+                              groups={[
+                                {
+                                  label: 'AKUN KEUANGAN',
+                                  options: [
+                                    ...(accountSummaries.byId['keu_rt']
+                                      ? [
+                                          {
+                                            value: 'keu_rt_bank',
+                                            label: `Keu. RT · Bank (${formatRupiah(
+                                              editKeuRtBreakdown.transferBalance
+                                            )})`,
+                                            disabled: editTransferFrom === 'keu_rt_bank',
+                                          },
+                                          {
+                                            value: 'keu_rt_tunai',
+                                            label: `Keu. RT · Tunai (${formatRupiah(
+                                              editKeuRtBreakdown.tunaiBalance
+                                            )})`,
+                                            disabled: editTransferFrom === 'keu_rt_tunai',
+                                          },
+                                        ]
+                                      : []),
+                                    ...accountSummaries.accounts
+                                      .filter((acc) => acc.meta.id !== 'keu_rt')
+                                      .map((acc) => ({
+                                        value: acc.meta.id,
+                                        label: `${acc.meta.label} (${formatRupiah(acc.balance)})`,
+                                        disabled: acc.meta.id === editTransferFrom,
+                                      })),
+                                  ],
+                                },
+                                ...(accountSummaries.coordinatorAccounts.length > 0
+                                  ? [
+                                      {
+                                        label: 'AKUN KEGIATAN',
+                                        options: accountSummaries.coordinatorAccounts.map(
+                                          (coord) => ({
+                                            value: coord.meta.id,
+                                            label: `${coord.meta.label} (${formatRupiah(
+                                              coord.balance
+                                            )})`,
+                                            disabled: coord.meta.id === editTransferFrom,
+                                          })
+                                        ),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Metode Pembayaran Pindah Buku */}
+                      {(() => {
+                        const isRepaymentToFixedKeuRt =
+                          editTransferFromKind === 'receivable' &&
+                          editTransferToParsed.fixedChannel !== null;
+                        const isDebtFundingToFixedKeuRt =
+                          editTransferFromKind === 'liability' &&
+                          editTransferToParsed.fixedChannel !== null;
+                        return (
+                          <div className="min-w-0">
+                            <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                              {isEditKeuRtInternalTransfer
+                                ? 'Alur Pindah Buku Keu. RT'
+                                : isRepaymentToFixedKeuRt
+                                ? 'Metode Penerimaan Pelunasan (Sesuai Tujuan)'
+                                : isDebtFundingToFixedKeuRt
+                                ? 'Metode Penerimaan Dana Hutang (Sesuai Tujuan)'
+                                : editTransferFromParsed.fixedChannel !== null
+                                ? 'Metode Pembayaran (Sesuai Sumber)'
+                                : 'Metode Pembayaran'}
+                            </label>
+                            {isEditKeuRtInternalTransfer ? (
+                              <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  {effectiveEditTransferFromChannel === 'transfer'
+                                    ? 'Tarik Tunai · Keu. RT Bank → Keu. RT Tunai'
+                                    : 'Setor Tunai · Keu. RT Tunai → Keu. RT Bank'}
+                                </span>
+                                <span className="font-mono-num text-xs text-blue-700 dark:text-blue-300">
+                                  Saldo Sumber:{' '}
+                                  {formatRupiah(editTransferBalanceCheck.availableMethodBalance)}
+                                </span>
+                              </div>
+                            ) : isRepaymentToFixedKeuRt ? (
+                              <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  {effectiveEditTransferToChannel === 'transfer'
+                                    ? 'Transfer · Masuk ke Rekening Bank Keu. RT'
+                                    : 'Tunai · Masuk ke Kas Tunai Keu. RT'}
+                                </span>
+                                <span className="font-mono-num text-xs text-emerald-700 dark:text-emerald-300">
+                                  Sisa Piutang:{' '}
+                                  {formatRupiah(editTransferSourceBreakdown.totalBalance)}
+                                </span>
+                              </div>
+                            ) : isDebtFundingToFixedKeuRt ? (
+                              <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  {effectiveEditTransferToChannel === 'transfer'
+                                    ? 'Transfer · Masuk ke Rekening Bank Keu. RT'
+                                    : 'Tunai · Masuk ke Kas Tunai Keu. RT'}
+                                </span>
+                                <span className="font-mono-num text-xs text-amber-800 dark:text-amber-300">
+                                  Sisa Hutang:{' '}
+                                  {formatRupiah(editTransferSourceBreakdown.totalBalance)}
+                                </span>
+                              </div>
+                            ) : editTransferFromParsed.fixedChannel !== null ? (
+                              <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 text-slate-800 dark:text-slate-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  {effectiveEditTransferFromChannel === 'transfer'
+                                    ? 'Transfer (Rekening Bank Keu. RT)'
+                                    : 'Tunai (Kas Tunai Keu. RT)'}
+                                </span>
+                                <span className="font-mono-num text-xs text-slate-600 dark:text-slate-300">
+                                  Saldo:{' '}
+                                  {formatRupiah(editTransferBalanceCheck.availableMethodBalance)}
+                                </span>
+                              </div>
+                            ) : (
+                              <DownwardSelect
+                                value={editTransferPaymentMethod}
+                                ariaLabel="Metode Pembayaran"
+                                onChange={(val) => {
+                                  setEditTxError(null);
+                                  setEditTransferPaymentMethod(val as 'transfer' | 'tunai');
+                                }}
+                                options={[
+                                  {
+                                    value: 'transfer',
+                                    label: editTransferBalanceCheck.perMethodEnforced
+                                      ? `Transfer (Saldo: ${formatRupiah(
+                                          editTransferSourceBreakdown.transferBalance
+                                        )})`
+                                      : 'Transfer',
+                                  },
+                                  {
+                                    value: 'tunai',
+                                    label: editTransferBalanceCheck.perMethodEnforced
+                                      ? `Tunai (Saldo: ${formatRupiah(
+                                          editTransferSourceBreakdown.tunaiBalance
+                                        )})`
+                                      : 'Tunai',
+                                  },
+                                ]}
+                                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                        <div>
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Nominal (Rp)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            required
+                            placeholder="0"
+                            value={editTxAmount}
+                            onChange={(e) => setEditTxAmount(formatNominalInput(e.target.value))}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Bulan Buku
+                          </label>
+                          <input
+                            type="month"
+                            required
+                            value={editTxBillingMonth}
+                            onChange={(e) => setEditTxBillingMonth(e.target.value)}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Live Transfer Impact Preview */}
+                      {(() => {
+                        const fromSummary =
+                          accountSummaries.allById[effectiveEditTransferFromAccount];
+                        const toSummary =
+                          accountSummaries.allById[effectiveEditTransferToAccount];
+                        const fromAccountTitle =
+                          effectiveEditTransferFromEndpoint === 'keu_rt_bank'
+                            ? 'Keu. RT · Bank'
+                            : effectiveEditTransferFromEndpoint === 'keu_rt_tunai'
+                            ? 'Keu. RT · Tunai'
+                            : getPaymentMethodLabel(effectiveEditTransferFromAccount);
+                        const toAccountTitle =
+                          effectiveEditTransferToEndpoint === 'keu_rt_bank'
+                            ? 'Keu. RT · Bank'
+                            : effectiveEditTransferToEndpoint === 'keu_rt_tunai'
+                            ? 'Keu. RT · Tunai'
+                            : getPaymentMethodLabel(effectiveEditTransferToAccount);
+                        const fromMethodBalance =
+                          editTransferBalanceCheck.availableMethodBalance;
+                        const fromMethodLabel =
+                          effectiveEditTransferFromEndpoint === 'keu_rt_bank'
+                            ? 'Bank'
+                            : effectiveEditTransferFromEndpoint === 'keu_rt_tunai'
+                            ? 'Tunai'
+                            : editTransferBalanceCheck.channelLabel;
+                        const toMethodBalance =
+                          effectiveEditTransferToChannel === 'transfer'
+                            ? editTransferDestBreakdown.transferBalance
+                            : editTransferDestBreakdown.tunaiBalance;
+                        const toMethodLabel =
+                          effectiveEditTransferToEndpoint === 'keu_rt_bank'
+                            ? 'Bank'
+                            : effectiveEditTransferToEndpoint === 'keu_rt_tunai'
+                            ? 'Tunai'
+                            : effectiveEditTransferToChannel === 'transfer'
+                            ? 'Transfer'
+                            : 'Tunai';
+                        const showDelta = !savingEditTx && parsedEditAmount > 0;
+                        const notEnough = showDelta && !editTransferBalanceCheck.sufficient;
+
+                        return (
+                          <div
+                            className={`rounded-xl border p-3.5 space-y-2 text-xs ${
+                              notEnough
+                                ? 'bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                                : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800'
+                            }`}
+                          >
+                            <p className="font-bold text-slate-800 dark:text-slate-200">
+                              Pratinjau Dampak Saldo Akun
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div
+                                className={`rounded-lg bg-white dark:bg-slate-900 border p-2.5 ${
+                                  notEnough
+                                    ? 'border-red-300 dark:border-red-800'
+                                    : 'border-slate-200 dark:border-slate-800'
+                                }`}
+                              >
+                                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                  {fromAccountTitle} ·{' '}
+                                  {isEditKeuRtInternalTransfer
+                                    ? `Saldo ${fromMethodLabel}`
+                                    : fromSummary?.meta.balanceLabel || 'Saldo'}
+                                </p>
+                                {isEditKeuRtInternalTransfer ? (
+                                  <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {formatRupiah(fromMethodBalance)}
+                                    {showDelta && (
+                                      <span
+                                        className={
+                                          notEnough
+                                            ? ' text-red-600 dark:text-red-400'
+                                            : ' text-rose-600 dark:text-rose-400'
+                                        }
+                                      >
+                                        {' '}→ {formatRupiah(fromMethodBalance - parsedEditAmount)}
+                                      </span>
+                                    )}
+                                  </p>
+                                ) : (
+                                  <>
+                                    <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                      {formatRupiah(editTransferSourceBreakdown.totalBalance)}
+                                      {showDelta && (
+                                        <span
+                                          className={
+                                            notEnough
+                                              ? ' text-red-600 dark:text-red-400'
+                                              : editTransferSpecs.fromDelta >= 0
+                                              ? ' text-emerald-700 dark:text-emerald-400'
+                                              : ' text-rose-600 dark:text-rose-400'
+                                          }
+                                        >
+                                          {' '}→{' '}
+                                          {formatRupiah(
+                                            editTransferSourceBreakdown.totalBalance +
+                                              editTransferSpecs.fromDelta
+                                          )}
+                                        </span>
+                                      )}
+                                    </p>
+                                    {editTransferBalanceCheck.perMethodEnforced && (
+                                      <p className="mt-1 text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                                        Saldo {fromMethodLabel}:{' '}
+                                        <span className="font-bold">
+                                          {formatRupiah(fromMethodBalance)}
+                                        </span>
+                                        {showDelta && (
+                                          <span
+                                            className={
+                                              notEnough
+                                                ? ' font-bold text-red-600 dark:text-red-400'
+                                                : ' font-bold text-rose-600 dark:text-rose-400'
+                                            }
+                                          >
+                                            {' '}→ {formatRupiah(fromMethodBalance - parsedEditAmount)}
+                                          </span>
+                                        )}
+                                      </p>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                              <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
+                                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                  {toAccountTitle} ·{' '}
+                                  {isEditKeuRtInternalTransfer
+                                    ? `Saldo ${toMethodLabel}`
+                                    : toSummary?.meta.balanceLabel || 'Saldo'}
+                                </p>
+                                {isEditKeuRtInternalTransfer ? (
+                                  <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {formatRupiah(toMethodBalance)}
+                                    {showDelta && (
+                                      <span className=" text-emerald-700 dark:text-emerald-400">
+                                        {' '}→ {formatRupiah(toMethodBalance + parsedEditAmount)}
+                                      </span>
+                                    )}
+                                  </p>
+                                ) : (
+                                  <>
+                                    <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                      {formatRupiah(editTransferDestBreakdown.totalBalance)}
+                                      {showDelta && (
+                                        <span
+                                          className={
+                                            editTransferSpecs.toDelta >= 0
+                                              ? ' text-emerald-700 dark:text-emerald-400'
+                                              : ' text-rose-600 dark:text-rose-400'
+                                          }
+                                        >
+                                          {' '}→{' '}
+                                          {formatRupiah(
+                                            editTransferDestBreakdown.totalBalance +
+                                              editTransferSpecs.toDelta
+                                          )}
+                                        </span>
+                                      )}
+                                    </p>
+                                    {(effectiveEditTransferToEndpoint === 'keu_rt_bank' ||
+                                      effectiveEditTransferToEndpoint === 'keu_rt_tunai') && (
+                                      <p className="mt-1 text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                                        Saldo {toMethodLabel}:{' '}
+                                        <span className="font-bold">
+                                          {formatRupiah(toMethodBalance)}
+                                        </span>
+                                        {showDelta && (
+                                          <span className=" font-bold text-emerald-700 dark:text-emerald-400">
+                                            {' '}→ {formatRupiah(toMethodBalance + parsedEditAmount)}
+                                          </span>
+                                        )}
+                                      </p>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {notEnough && editTransferBalanceCheck.errorMessage && (
+                              <div className="rounded-lg bg-red-100/80 dark:bg-red-950/60 border border-red-200 dark:border-red-800 px-3 py-2 text-red-700 dark:text-red-300 font-semibold flex items-start gap-2 leading-snug">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  {editTransferBalanceCheck.errorMessage} Perubahan pindah buku
+                                  tidak dapat disimpan.
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Keterangan Pindah Buku
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={120}
+                          value={editTxTitle}
+                          onChange={(e) => setEditTxTitle(e.target.value)}
+                          placeholder={editTransferSpecs.defaultTitle}
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Catatan (Opsional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={250}
+                          value={editTxNotes}
+                          onChange={(e) => setEditTxNotes(e.target.value)}
+                          placeholder="Nomor referensi transfer / keterangan pindah buku"
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Standard Penerimaan / Pengeluaran Edit Layout — Aligned with Catat Transaksi */}
+                      {editTxType === 'expense' && !isSpecialTransferOrOpening ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                          <div className="min-w-0">
+                            <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                              Akun Sumber Dana
+                            </label>
+                            {isScopedCoordinator && assignedCoordinatorAccount ? (
+                              <div className="w-full min-h-[46px] px-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/40 text-slate-900 dark:text-slate-100 text-sm font-semibold flex items-center justify-between gap-2">
+                                <span className="truncate">
+                                  {getPaymentMethodLabel(assignedCoordinatorAccount)}
+                                </span>
+                                <span className="font-mono-num text-xs text-indigo-700 dark:text-indigo-300 shrink-0">
+                                  {formatRupiah(editExpenseSourceBreakdown.totalBalance)}
+                                </span>
+                              </div>
+                            ) : (
+                              <DownwardSelect
+                                value={editExpenseSourceAccount}
+                                ariaLabel="Akun Sumber Dana"
+                                onChange={(val) => {
+                                  setEditTxError(null);
+                                  setEditExpenseSourceAccount(val as TransferAccountId);
+                                }}
+                                groups={editExpenseSourceGroups}
+                                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            )}
+                          </div>
+
+                          <div className="min-w-0">
+                            <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                              Metode Pembayaran
+                            </label>
+                            <DownwardSelect
+                              value={editExpensePaymentMethod}
+                              ariaLabel="Metode Pembayaran"
+                              onChange={(val) => {
+                                setEditTxError(null);
+                                setEditExpensePaymentMethod(val as 'transfer' | 'tunai');
+                              }}
+                              options={[
+                                {
+                                  value: 'transfer',
+                                  label: editExpenseBalanceCheck.perMethodEnforced
+                                    ? `Transfer (Saldo: ${formatRupiah(
+                                        editExpenseSourceBreakdown.transferBalance
+                                      )})`
+                                    : 'Transfer',
+                                },
+                                {
+                                  value: 'tunai',
+                                  label: editExpenseBalanceCheck.perMethodEnforced
+                                    ? `Tunai (Saldo: ${formatRupiah(
+                                        editExpenseSourceBreakdown.tunaiBalance
+                                      )})`
+                                    : 'Tunai',
+                                },
+                              ]}
+                              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                          <div className="min-w-0">
+                            <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                              {editIncomeMethodIsKeuRt && !isSpecialTransferOrOpening
+                                ? 'Metode Pembayaran'
+                                : 'Akun / Metode Pembayaran'}
+                            </label>
+                            {editIncomeMethodIsKeuRt && !isSpecialTransferOrOpening ? (
+                              <DownwardSelect
+                                value={editTxPaymentMethod === 'transfer' ? 'transfer' : 'tunai'}
+                                ariaLabel="Metode Pembayaran"
+                                onChange={(val) => setEditTxPaymentMethod(val as PaymentMethod)}
+                                options={[
+                                  { value: 'transfer', label: 'Transfer' },
+                                  { value: 'tunai', label: 'Tunai' },
+                                ]}
+                                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            ) : (
+                              <DownwardSelect
+                                value={editTxPaymentMethod}
+                                onChange={(val) => setEditTxPaymentMethod(val as PaymentMethod)}
+                                ariaLabel="Akun atau Metode Pembayaran"
+                                groups={editAccountGroups}
+                                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            )}
+                          </div>
+
+                          {canRecordIncomeOrVerify &&
+                            editTxType === 'income' &&
+                            !isSpecialTransferOrOpening && (
+                              <div className="min-w-0">
+                                <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                                  Nama Warga
+                                </label>
+                                <DownwardSelect
+                                  value={editTxResidentUid}
+                                  ariaLabel="Nama Warga"
+                                  onChange={(val) => setEditTxResidentUid(val)}
+                                  options={[
+                                    {
+                                      value: '',
+                                      label: `${editingTx.residentName} (${editingTx.houseBlock})`,
+                                    },
+                                    ...duesParticipantResidentList.map((r) => ({
+                                      value: r.uid,
+                                      label: `${r.displayName} (${r.houseBlock})`,
+                                    })),
+                                  ]}
+                                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                                />
+                              </div>
+                            )}
+                        </div>
+                      )}
+
+                      {/* Kategori & Periode Bulan */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                        {!isSpecialTransferOrOpening && (
+                          <div className="min-w-0">
+                            <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                              Kategori Transaksi
+                            </label>
+                            <DownwardSelect
+                              value={editTxCategory}
+                              onChange={(val) => setEditTxCategory(val as TransactionCategory)}
+                              ariaLabel="Kategori Transaksi"
+                              groups={editCategoryGroupsWithCurrent}
+                              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                            />
+                          </div>
+                        )}
+
+                        <div className={!isSpecialTransferOrOpening ? 'min-w-0' : 'sm:col-span-2'}>
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Periode Bulan
+                          </label>
+                          <input
+                            type="month"
+                            required
+                            value={editTxBillingMonth}
+                            onChange={(e) => setEditTxBillingMonth(e.target.value)}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Nominal & Status Transaksi */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                        <div
+                          className={
+                            canRecordIncomeOrVerify &&
+                            !isSpecialTransferOrOpening &&
+                            editTxMode === 'edit'
+                              ? 'min-w-0'
+                              : 'sm:col-span-2'
+                          }
+                        >
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Nominal (Rp)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            required
+                            value={editTxAmount}
+                            onChange={(e) => setEditTxAmount(formatNominalInput(e.target.value))}
+                            className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num"
+                          />
+                        </div>
+
+                        {canRecordIncomeOrVerify &&
+                          !isSpecialTransferOrOpening &&
+                          editTxMode === 'edit' && (
+                            <div className="min-w-0">
+                              <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                                Status Transaksi
+                              </label>
+                              <DownwardSelect
+                                value={editTxStatus}
+                                onChange={(val) => setEditTxStatus(val as TransactionStatus)}
+                                ariaLabel="Status Transaksi"
+                                options={[
+                                  { value: 'approved', label: 'Disetujui / Lunas' },
+                                  { value: 'pending', label: 'Menunggu Verifikasi' },
+                                  { value: 'kurang_bayar', label: 'Kurang Bayar' },
+                                ]}
+                                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            </div>
+                          )}
+                      </div>
+
+                      {/* Live Account Hint & Source Balance Preview (for Pengeluaran) */}
+                      {editTxType === 'expense' && !isSpecialTransferOrOpening ? (() => {
+                        const showDelta = !savingEditTx && parsedEditAmount > 0;
+                        const notEnough = showDelta && !editExpenseBalanceCheck.sufficient;
+                        return (
+                          <div
+                            className={`rounded-xl border px-3.5 py-3 text-xs leading-relaxed space-y-2 ${
+                              notEnough
+                                ? 'bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-800 text-red-900 dark:text-red-200'
+                                : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            <div>
+                              <span className="font-bold text-slate-900 dark:text-slate-100">
+                                {editActiveAccountMeta.label} · {editActiveAccountMeta.expenseLabel}:
+                              </span>{' '}
+                              {editActiveAccountMeta.expenseHint}
+                            </div>
+                            {editExpenseBalanceCheck.perMethodEnforced && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div
+                                  className={`rounded-lg bg-white dark:bg-slate-900 border p-2.5 ${
+                                    notEnough
+                                      ? 'border-red-300 dark:border-red-800'
+                                      : 'border-slate-200 dark:border-slate-800'
+                                  }`}
+                                >
+                                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                    Saldo {editExpenseBalanceCheck.channelLabel} (
+                                    {editActiveAccountMeta.label})
+                                  </p>
+                                  <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {formatRupiah(editExpenseBalanceCheck.availableMethodBalance)}
+                                    {showDelta && (
+                                      <span
+                                        className={
+                                          notEnough
+                                            ? ' text-red-600 dark:text-red-400'
+                                            : ' text-rose-600 dark:text-rose-400'
+                                        }
+                                      >
+                                        {' '}→{' '}
+                                        {formatRupiah(
+                                          editExpenseBalanceCheck.availableMethodBalance -
+                                            parsedEditAmount
+                                        )}
+                                      </span>
+                                    )}
+                                  </p>
+                                </div>
+                                <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5">
+                                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                    Total {editActiveAccountMeta.balanceLabel}
+                                  </p>
+                                  <p className="font-mono-num font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {formatRupiah(editExpenseSourceBreakdown.totalBalance)}
+                                    {showDelta && (
+                                      <span
+                                        className={
+                                          notEnough
+                                            ? ' text-red-600 dark:text-red-400'
+                                            : ' text-rose-600 dark:text-rose-400'
+                                        }
+                                      >
+                                        {' '}→{' '}
+                                        {formatRupiah(
+                                          editExpenseSourceBreakdown.totalBalance - parsedEditAmount
+                                        )}
+                                      </span>
+                                    )}
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+                            {notEnough && editExpenseBalanceCheck.errorMessage && (
+                              <div className="rounded-lg bg-red-100/80 dark:bg-red-950/60 border border-red-200 dark:border-red-800 px-3 py-2 text-red-700 dark:text-red-300 font-semibold flex items-start gap-2 leading-snug">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  {editExpenseBalanceCheck.errorMessage} Perubahan pengeluaran tidak
+                                  dapat disimpan.
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })() : (
+                        <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          <span className="font-bold text-slate-900 dark:text-slate-100">
+                            {editActiveAccountMeta.label} ·{' '}
+                            {editTxType === 'income'
+                              ? editActiveAccountMeta.incomeLabel
+                              : editActiveAccountMeta.expenseLabel}
+                            :
+                          </span>{' '}
+                          {editTxType === 'income'
+                            ? editActiveAccountMeta.incomeHint
+                            : editActiveAccountMeta.expenseHint}
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Keterangan Transaksi
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={120}
+                          value={editTxTitle}
+                          onChange={(e) => setEditTxTitle(e.target.value)}
+                          placeholder={
+                            editTxType === 'income'
+                              ? editActiveAccountMeta.titlePlaceholderIncome
+                              : editActiveAccountMeta.titlePlaceholderExpense
+                          }
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+
+                      {!isSpecialTransferOrOpening && (
+                        <div>
+                          <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                            Bukti Pembayaran (Opsional)
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="min-h-[40px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer">
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              <span>
+                                {editTxProofImageData ? 'Ganti Foto Bukti' : 'Unggah Foto Bukti'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => void handleEditTxProofChange(e)}
+                                className="sr-only"
+                              />
+                            </label>
+                            {editTxProofImageData && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewImage(editTxProofImageData)}
+                                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Pratinjau</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditTxProofImageData('')}
+                                  className="min-h-[40px] px-2.5 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                                >
+                                  Hapus Foto
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                          Catatan (Opsional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={250}
+                          value={editTxNotes}
+                          onChange={(e) => setEditTxNotes(e.target.value)}
+                          placeholder="Nomor kwitansi, nama pihak terkait, atau jatuh tempo"
+                          className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                        />
+                      </div>
+                    </>
                   )}
                 </div>
 
-                {!isSpecialTransferOrOpening && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Bukti Pembayaran (Opsional)
-                    </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="min-h-[38px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer">
-                        <ImageIcon className="w-3.5 h-3.5" />
-                        <span>{editTxProofImageData ? 'Ganti Foto Bukti' : 'Unggah Foto Bukti'}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) => void handleEditTxProofChange(e)}
-                          className="sr-only"
-                        />
-                      </label>
-                      {editTxProofImageData && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setPreviewImage(editTxProofImageData)}
-                            className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Pratinjau</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditTxProofImageData('')}
-                            className="min-h-[38px] px-2.5 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                          >
-                            Hapus Foto
-                          </button>
-                        </>
-                      )}
-                    </div>
+                {/* Frozen Sticky Footer — Mirrors Catat Transaksi */}
+                <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0 pb-safe">
+                  {isEditInsufficientSourceBalance ? (
+                    <p className="text-xs font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Saldo sumber tidak mencukupi</span>
+                    </p>
+                  ) : (
+                    <span />
+                  )}
+                  <div className="flex items-center gap-2.5 ml-auto">
+                    <CancelButton
+                      disabled={savingEditTx}
+                      onClick={() => setEditingTx(null)}
+                      className="min-h-[44px] px-4 rounded-xl text-sm"
+                    >
+                      Batal
+                    </CancelButton>
+                    <button
+                      type="submit"
+                      disabled={savingEditTx || isEditInsufficientSourceBalance}
+                      className="min-h-[44px] px-5 sm:px-6 rounded-xl border border-emerald-700 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-55 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer"
+                    >
+                      {savingEditTx
+                        ? 'Menyimpan...'
+                        : editTxMode === 'resubmit'
+                        ? 'Kirim Ulang Transaksi'
+                        : 'Simpan Perubahan'}
+                    </button>
                   </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Catatan (Opsional)
-                  </label>
-                  <textarea
-                    rows={2}
-                    maxLength={300}
-                    value={editTxNotes}
-                    onChange={(e) => setEditTxNotes(e.target.value)}
-                    placeholder="Tambahkan catatan transaksi..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm resize-none"
-                  />
-                </div>
-
-                <div className="flex justify-end gap-2.5 pt-2">
-                  <CancelButton
-                    disabled={savingEditTx}
-                    onClick={() => setEditingTx(null)}
-                    className="min-h-[44px] px-4 rounded-xl text-sm"
-                  >
-                    Batal
-                  </CancelButton>
-                  <button
-                    type="submit"
-                    disabled={savingEditTx}
-                    className="min-h-[44px] px-5 rounded-xl border border-emerald-700 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-55 text-white text-sm font-semibold transition-colors cursor-pointer"
-                  >
-                    {savingEditTx
-                      ? 'Menyimpan...'
-                      : editTxMode === 'resubmit'
-                      ? 'Kirim Ulang Transaksi'
-                      : 'Simpan Perubahan'}
-                  </button>
                 </div>
               </form>
             </div>

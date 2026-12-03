@@ -89,8 +89,7 @@ const INCOME_RECAP_GROUPS: RecapGroupDef[] = [
       },
       {
         key: 'pendapatan_lainnya',
-        label:
-          'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, patungan/urunan, titipan (17an, pkk, arisan), dll)',
+        label: 'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, urunan, dll)',
         categories: [
           'pendapatan_lainnya',
           'bantuan_pemerintah',

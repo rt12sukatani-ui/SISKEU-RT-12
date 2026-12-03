@@ -210,8 +210,7 @@ export const TRANSACTION_CATEGORY_GROUPS: Record<'income' | 'expense', Transacti
         { id: 'pengembalian_pinjaman_terima', label: 'PENGEMBALIAN PINJAMAN, TERIMA' },
         {
           id: 'pendapatan_lainnya',
-          label:
-            'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, patungan/urunan, titipan (17an, pkk, arisan), dll)',
+          label: 'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, urunan, dll)',
         },
       ],
     },
@@ -261,8 +260,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   bunga_bank_terima: 'BUNGA BANK, TERIMA',
   pinjaman_ke_pihak_lain: 'PINJAMAN KE PIHAK LAIN',
   pengembalian_pinjaman_terima: 'PENGEMBALIAN PINJAMAN, TERIMA',
-  pendapatan_lainnya:
-    'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, patungan/urunan, titipan (17an, pkk, arisan), dll)',
+  pendapatan_lainnya: 'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, urunan, dll)',
   // PENGELUARAN RUTIN
   biaya_operasional: 'B. OPERASIONAL (transport, expedisi, perbaikan, konsumsi dll)',
   biaya_bank_pajak_denda: 'BIAYA BANK/PAJAK/BUNGA BANK/DENDA, BAYAR',
@@ -513,6 +511,12 @@ export function getCategoryLabel(category: string): string {
 
 export function getTransactionDisplayTitle(tx: KasTransaction): string {
   const rawTitle = (tx.title || '').trim();
+  if (
+    rawTitle.toLowerCase() ===
+    'pendapatan lainnya (bantuan pemerintah, sumbangan, patungan/urunan, titipan (17an, pkk, arisan), dll)'
+  ) {
+    return CATEGORY_LABELS.pendapatan_lainnya;
+  }
   if (tx.category === 'pindah_buku_masuk' && tx.type === 'income') {
     if (/^penerimaan\b/i.test(rawTitle)) {
       return rawTitle;
@@ -1969,7 +1973,13 @@ export interface CoordinatorAccountSummary {
   txCount: number;
 }
 
-export function getOpeningBalanceRecordId(accountId: TransferAccountId): string {
+export function getOpeningBalanceRecordId(
+  accountId: TransferAccountId,
+  channel?: 'tunai' | 'transfer'
+): string {
+  if (accountId === 'keu_rt' && channel) {
+    return channel === 'transfer' ? 'saldo_awal_keu_rt_bank' : 'saldo_awal_keu_rt_tunai';
+  }
   return `saldo_awal_${accountId}`;
 }
 
