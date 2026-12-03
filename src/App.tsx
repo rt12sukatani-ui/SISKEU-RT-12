@@ -2466,6 +2466,7 @@ export default function App() {
     houseBlock?: string;
     familyStatus?: FamilyStatus;
     periodMonths?: number;
+    transactionDateIso?: string;
   }) => {
     if (!currentUser || !profile) return;
     if (data.type === 'income' && !rbac.canManageKasIncomeAndVerify) {
@@ -2514,7 +2515,13 @@ export default function App() {
 
     isMutatingRef.current = true;
     try {
-      const nowIso = new Date().toISOString();
+      const requestedDateMs =
+        rbac.canManageFinanceConfig && data.transactionDateIso
+          ? Date.parse(data.transactionDateIso)
+          : NaN;
+      const nowIso = Number.isFinite(requestedDateMs)
+        ? new Date(requestedDateMs).toISOString()
+        : new Date().toISOString();
       const newTxId = generateRecordId('tx');
       const effectiveCategory: TransactionCategory =
         data.category ||
@@ -2707,6 +2714,7 @@ export default function App() {
       houseBlock?: string;
       familyStatus?: FamilyStatus;
       periodMonths?: number;
+      transactionDateIso?: string;
     }>
   ) => {
     if (!currentUser || !profile || items.length === 0) return;
@@ -2727,7 +2735,12 @@ export default function App() {
 
       for (let i = 0; i < items.length; i += 1) {
         const data = items[i];
-        const nowIso = new Date(nowMs + i * 10).toISOString();
+        const requestedDateMs =
+          rbac.canManageFinanceConfig && data.transactionDateIso
+            ? Date.parse(data.transactionDateIso)
+            : NaN;
+        const baseMs = Number.isFinite(requestedDateMs) ? requestedDateMs : nowMs;
+        const nowIso = new Date(baseMs + i * 10).toISOString();
         const targetResident = data.residentUid
           ? residents.find(
               (r) =>
@@ -2966,6 +2979,7 @@ export default function App() {
     billingMonth: string;
     title: string;
     notes: string;
+    transactionDateIso?: string;
   }) => {
     if (!currentUser || !profile) return;
     if (isMutatingRef.current) return;
@@ -3046,7 +3060,13 @@ export default function App() {
 
     isMutatingRef.current = true;
     try {
-      const nowIso = new Date().toISOString();
+      const requestedDateMs =
+        rbac.canManageFinanceConfig && data.transactionDateIso
+          ? Date.parse(data.transactionDateIso)
+          : NaN;
+      const nowIso = Number.isFinite(requestedDateMs)
+        ? new Date(requestedDateMs).toISOString()
+        : new Date().toISOString();
       const transferTitle = (
         customTitle ? `${specs.defaultTitle} · ${customTitle}` : specs.defaultTitle
       ).slice(0, 120);
@@ -4597,7 +4617,12 @@ export default function App() {
     if (!target) {
       throw new Error('Akun keuangan tidak ditemukan.');
     }
-    if (target.isSystemDefault || target.id === 'keu_rt' || target.id === 'pinjaman') {
+    if (
+      target.isSystemDefault ||
+      target.id === 'keu_rt' ||
+      target.id === 'pinjaman' ||
+      target.id === 'pihak_ketiga_lainnya'
+    ) {
       throw new Error(`Akun bawaan "${target.label}" tidak dapat dihapus.`);
     }
     if (target.activityId || activities.some((act) => act.accountId === target.id)) {
@@ -5842,6 +5867,7 @@ export default function App() {
                       canManageKas={rbac.canManageKas}
                       canManageKasIncomeAndVerify={rbac.canManageKasIncomeAndVerify}
                       canEditOpeningBalance={rbac.canManageFinanceConfig}
+                      canSetCustomTransactionDateTime={rbac.canManageFinanceConfig}
                       assignedCoordinatorAccount={rbac.assignedCoordinatorAccount}
                       isOnline={isOnline}
                       rtSettings={rtSettings}

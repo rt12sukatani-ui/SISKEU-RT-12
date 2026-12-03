@@ -1184,6 +1184,12 @@ export const DEFAULT_FINANCIAL_ACCOUNT_RECORDS: FinancialAccountRecord[] = [
     kind: 'receivable',
     isSystemDefault: true,
   },
+  {
+    id: 'pihak_ketiga_lainnya',
+    label: 'Pihak ke 3 lainnya',
+    kind: 'liability',
+    isSystemDefault: true,
+  },
 ];
 
 export function slugifyIdentifier(raw: string): string {
@@ -1268,22 +1274,33 @@ export function buildFinancialAccountMetaFromRecord(
       isSystemDefault: record.isSystemDefault || record.id === 'pinjaman',
     };
   }
-  if (record.kind === 'liability') {
+  if (record.id === 'pihak_ketiga_lainnya' || record.kind === 'liability') {
+    const isThirdPartyDebt = record.id === 'pihak_ketiga_lainnya';
     return {
       id: record.id,
       label,
       shortLabel: label,
       kind: 'liability',
-      kindBadge: 'Kewajiban',
-      description: `Dana kewajiban & pembayaran cicilan ${label}`,
-      incomeLabel: 'Masuk',
-      expenseLabel: 'Bayar',
-      balanceLabel: `Sisa ${label}`,
-      incomeHint: `Penerimaan menambah saldo kewajiban ${label}.`,
-      expenseHint: `Pengeluaran mengurangi saldo kewajiban ${label}.`,
-      titlePlaceholderIncome: `Penerimaan dana ${label}`,
-      titlePlaceholderExpense: `Pembayaran ${label}`,
-      isSystemDefault: record.isSystemDefault,
+      kindBadge: 'Hutang / Kewajiban',
+      description: isThirdPartyDebt
+        ? 'Dana hutang / talangan dari pihak ke-3 lainnya saat saldo kas RT tidak mencukupi'
+        : `Dana kewajiban & pembayaran cicilan ${label}`,
+      incomeLabel: isThirdPartyDebt ? 'Hutang Masuk' : 'Masuk',
+      expenseLabel: isThirdPartyDebt ? 'Pelunasan' : 'Bayar',
+      balanceLabel: isThirdPartyDebt ? 'Sisa Hutang' : `Sisa ${label}`,
+      incomeHint: isThirdPartyDebt
+        ? `Pindah buku dari ${label} ke Kas RT menambah sisa hutang (kewajiban RT).`
+        : `Penerimaan menambah saldo kewajiban ${label}.`,
+      expenseHint: isThirdPartyDebt
+        ? `Pembayaran / pindah buku ke ${label} mengurangi sisa hutang RT.`
+        : `Pengeluaran mengurangi saldo kewajiban ${label}.`,
+      titlePlaceholderIncome: isThirdPartyDebt
+        ? `Hutang / talangan dari ${label}`
+        : `Penerimaan dana ${label}`,
+      titlePlaceholderExpense: isThirdPartyDebt
+        ? `Pelunasan hutang ke ${label}`
+        : `Pembayaran ${label}`,
+      isSystemDefault: record.isSystemDefault || isThirdPartyDebt,
     };
   }
   if (record.kind === 'credit') {
@@ -1368,7 +1385,11 @@ export function normalizeFinancialAccountRecords(
       ) {
         continue;
       }
-      if (cleanId === 'keu_rt' || cleanId === 'pinjaman') {
+      if (
+        cleanId === 'keu_rt' ||
+        cleanId === 'pinjaman' ||
+        cleanId === 'pihak_ketiga_lainnya'
+      ) {
         const def = byId.get(cleanId)!;
         byId.set(cleanId, {
           ...def,
@@ -1546,6 +1567,15 @@ export function normalizeFinancialAccount(method?: string | null): FinancialAcco
   }
   if (raw === 'piutang' || raw === 'pinjaman' || raw === 'pinjaman/piutang') {
     return 'pinjaman';
+  }
+  if (
+    raw === 'pihak_ketiga_lainnya' ||
+    raw === 'pihak ke 3 lainnya' ||
+    raw === 'pihak ke-3 lainnya' ||
+    raw === 'pihak ketiga lainnya' ||
+    raw === 'hutang'
+  ) {
+    return 'pihak_ketiga_lainnya';
   }
   if (
     raw === 'keu_rt' ||
@@ -2214,6 +2244,10 @@ export function getTransferLegSpecs(
       ? `Pemberian Pinjaman: ${fromShortLabel} → ${toShortLabel}`
       : fromMeta.kind === 'receivable'
       ? `Pengembalian Pinjaman: ${fromShortLabel} → ${toShortLabel}`
+      : fromMeta.kind === 'liability'
+      ? `Hutang / Talangan: ${fromShortLabel} → ${toShortLabel}`
+      : toMeta.kind === 'liability'
+      ? `Pelunasan Hutang: ${fromShortLabel} → ${toShortLabel}`
       : `Pindah Buku: ${fromShortLabel} → ${toShortLabel}`;
   const sourceDefaultTitle =
     fromType === 'income'
@@ -2235,4 +2269,238 @@ export function getTransferLegSpecs(
     sourceDefaultTitle,
     destDefaultTitle,
   };
+}
+
+// ============================================================================
+// Indonesian Custom Transaction Date (ddmmmyy) & 24-Hour Time (HH:mm) Helpers
+// ============================================================================
+
+export const INDONESIAN_SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+export const INDONESIAN_LONG_MONTHS = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+] as const;
+
+const MONTH_NAME_TO_NUMBER: Record<string, number> = {
+  jan: 1,
+  januari: 1,
+  january: 1,
+  feb: 2,
+  februari: 2,
+  february: 2,
+  mar: 3,
+  maret: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  mei: 5,
+  may: 5,
+  jun: 6,
+  juni: 6,
+  june: 6,
+  jul: 7,
+  juli: 7,
+  july: 7,
+  agu: 8,
+  agt: 8,
+  aug: 8,
+  agustus: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  okt: 10,
+  oct: 10,
+  oktober: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  des: 12,
+  dec: 12,
+  desember: 12,
+  december: 12,
+};
+
+export interface ParsedCalendarDate {
+  year: number;
+  month: number; // 1-12
+  day: number; // 1-31
+}
+
+export interface ParsedTime24h {
+  hours: number; // 0-23
+  minutes: number; // 0-59
+}
+
+export function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || year > 2199 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(year, month - 1, day);
+  return (
+    check.getFullYear() === year &&
+    check.getMonth() === month - 1 &&
+    check.getDate() === day
+  );
+}
+
+export function expandTwoDigitYear(yy: number, referenceYear: number = new Date().getFullYear()): number {
+  const pivot = (referenceYear % 100) + 10;
+  return yy <= pivot ? 2000 + yy : 1900 + yy;
+}
+
+export function formatDateDdMmmYy(date: Date): string {
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mmm = INDONESIAN_SHORT_MONTHS[date.getMonth()] || 'Jan';
+  const yy = String(date.getFullYear()).slice(-2).padStart(2, '0');
+  return `${dd}${mmm}${yy}`;
+}
+
+export function formatParsedDateDdMmmYy(parsed: ParsedCalendarDate): string {
+  const dd = String(parsed.day).padStart(2, '0');
+  const mmm = INDONESIAN_SHORT_MONTHS[parsed.month - 1] || 'Jan';
+  const yy = String(parsed.year).slice(-2).padStart(2, '0');
+  return `${dd}${mmm}${yy}`;
+}
+
+export function formatParsedDateIndonesianLong(parsed: ParsedCalendarDate): string {
+  const monthName = INDONESIAN_LONG_MONTHS[parsed.month - 1] || '';
+  return `${parsed.day} ${monthName} ${parsed.year}`;
+}
+
+export function formatTime24h(date: Date): string {
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatParsedTime24h(parsed: ParsedTime24h): string {
+  return `${String(parsed.hours).padStart(2, '0')}:${String(parsed.minutes).padStart(2, '0')}`;
+}
+
+export function parseIndonesianDateInput(raw: string): ParsedCalendarDate | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+
+  // 1. Pure 6 digits: ddmmyy (e.g., 151262 -> 15 Desember 1962, 021226 -> 2 Desember 2026)
+  if (/^\d{6}$/.test(trimmed)) {
+    const day = parseInt(trimmed.slice(0, 2), 10);
+    const month = parseInt(trimmed.slice(2, 4), 10);
+    const yy = parseInt(trimmed.slice(4, 6), 10);
+    const year = expandTwoDigitYear(yy);
+    return isValidCalendarDate(year, month, day) ? { year, month, day } : null;
+  }
+
+  // 2. Pure 8 digits: ddmmyyyy (e.g., 15121962 -> 15 Desember 1962)
+  if (/^\d{8}$/.test(trimmed)) {
+    const day = parseInt(trimmed.slice(0, 2), 10);
+    const month = parseInt(trimmed.slice(2, 4), 10);
+    const year = parseInt(trimmed.slice(4, 8), 10);
+    return isValidCalendarDate(year, month, day) ? { year, month, day } : null;
+  }
+
+  // 3. Text month format: ddmmmyy, dd mmm yy, dd-mmm-yyyy, etc. (e.g., 15Des62, 15 Des 1962)
+  const textMatch = trimmed.match(/^(\d{1,2})[\s\-/.]*([a-zA-Z]{3,9})[\s\-/.]*(\d{2}|\d{4})$/);
+  if (textMatch) {
+    const day = parseInt(textMatch[1], 10);
+    const month = MONTH_NAME_TO_NUMBER[textMatch[2].toLowerCase()];
+    const rawYear = textMatch[3];
+    const year =
+      rawYear.length === 2 ? expandTwoDigitYear(parseInt(rawYear, 10)) : parseInt(rawYear, 10);
+    if (month && isValidCalendarDate(year, month, day)) {
+      return { year, month, day };
+    }
+    return null;
+  }
+
+  // 4. ISO format: yyyy-mm-dd
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    const year = parseInt(isoMatch[1], 10);
+    const month = parseInt(isoMatch[2], 10);
+    const day = parseInt(isoMatch[3], 10);
+    return isValidCalendarDate(year, month, day) ? { year, month, day } : null;
+  }
+
+  // 5. Separated numeric format: dd/mm/yy, dd-mm-yy, dd.mm.yyyy
+  const sepMatch = trimmed.match(/^(\d{1,2})[\s\-/.]+(\d{1,2})[\s\-/.]+(\d{2}|\d{4})$/);
+  if (sepMatch) {
+    const day = parseInt(sepMatch[1], 10);
+    const month = parseInt(sepMatch[2], 10);
+    const rawYear = sepMatch[3];
+    const year =
+      rawYear.length === 2 ? expandTwoDigitYear(parseInt(rawYear, 10)) : parseInt(rawYear, 10);
+    return isValidCalendarDate(year, month, day) ? { year, month, day } : null;
+  }
+
+  return null;
+}
+
+export function parseTime24hInput(raw: string): ParsedTime24h | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+
+  // 1. Pure 4 digits: HHmm (e.g., 2130 -> 21:30)
+  if (/^\d{4}$/.test(trimmed)) {
+    const hours = parseInt(trimmed.slice(0, 2), 10);
+    const minutes = parseInt(trimmed.slice(2, 4), 10);
+    if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
+      return { hours, minutes };
+    }
+    return null;
+  }
+
+  // 2. Pure 3 digits: Hmm (e.g., 930 -> 09:30)
+  if (/^\d{3}$/.test(trimmed)) {
+    const hours = parseInt(trimmed.slice(0, 1), 10);
+    const minutes = parseInt(trimmed.slice(1, 3), 10);
+    if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
+      return { hours, minutes };
+    }
+    return null;
+  }
+
+  // 3. Colon or dot separated: HH:mm, H:mm, HH.mm
+  const sepMatch = trimmed.match(/^(\d{1,2})[:.](\d{1,2})$/);
+  if (sepMatch) {
+    const hours = parseInt(sepMatch[1], 10);
+    const minutes = parseInt(sepMatch[2], 10);
+    if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
+      return { hours, minutes };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+export function combineIndonesianDateTimeToIso(
+  date: ParsedCalendarDate,
+  time: ParsedTime24h
+): string {
+  const local = new Date(date.year, date.month - 1, date.day, time.hours, time.minutes, 0, 0);
+  return local.toISOString();
 }

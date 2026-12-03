@@ -940,7 +940,11 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
               <div className="space-y-2">
                 {accountSummaries.accounts.map((acc) => {
-                  const isDefault = acc.meta.id === 'keu_rt' || acc.meta.id === 'pinjaman';
+                  const isDefault =
+                    Boolean(acc.meta.isSystemDefault) ||
+                    acc.meta.id === 'keu_rt' ||
+                    acc.meta.id === 'pinjaman' ||
+                    acc.meta.id === 'pihak_ketiga_lainnya';
                   const hasBalance = Math.round(acc.balance) !== 0;
                   return (
                     <div

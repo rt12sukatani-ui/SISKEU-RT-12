@@ -77,14 +77,21 @@ import {
   isInternalTransferCategory,
   isResidentDuesCategory,
   isTransactionCancelledOrRejected,
+  combineIndonesianDateTimeToIso,
+  formatDateDdMmmYy,
+  formatTime24h,
   isTransactionForResident,
   isTransactionOwnedByUser,
   isTransactionResubmitted,
   normalizeTransferAccount,
+  parseIndonesianDateInput,
   parseNominalInput,
+  parseTime24hInput,
   previewPaymentPeriodCoverage,
   TRANSACTION_CATEGORY_GROUPS,
   validateSourceAccountBalance,
+  type ParsedCalendarDate,
+  type ParsedTime24h,
 } from '../utils/format';
 import {
   getCoordinatorActivityMeta,
@@ -95,6 +102,7 @@ import {
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { CancelButton } from './CancelButton';
 import { DownwardSelect } from './DownwardSelect';
+import { IndonesianDateTimePicker } from './IndonesianDateTimePicker';
 
 interface CashflowAndDuesViewProps {
   profile: ResidentPublic;
@@ -108,6 +116,7 @@ interface CashflowAndDuesViewProps {
   canManageKas: boolean;
   canManageKasIncomeAndVerify?: boolean;
   canEditOpeningBalance?: boolean;
+  canSetCustomTransactionDateTime?: boolean;
   assignedCoordinatorAccount?: CoordinatorAccountId | null;
   isOnline: boolean;
   rtSettings: RtSettings;
@@ -150,6 +159,7 @@ interface CashflowAndDuesViewProps {
     houseBlock?: string;
     familyStatus?: FamilyStatus;
     periodMonths?: number;
+    transactionDateIso?: string;
   }) => Promise<void>;
   onAdminCreateTransactionBatch?: (
     items: Array<{
@@ -166,6 +176,7 @@ interface CashflowAndDuesViewProps {
       houseBlock?: string;
       familyStatus?: FamilyStatus;
       periodMonths?: number;
+      transactionDateIso?: string;
     }>
   ) => Promise<void>;
   onAdminTransferAccounts: (data: {
@@ -177,6 +188,7 @@ interface CashflowAndDuesViewProps {
     billingMonth: string;
     title: string;
     notes: string;
+    transactionDateIso?: string;
   }) => Promise<void>;
   onAdminSetOpeningBalance: (data: {
     accountId: TransferAccountId;
@@ -240,6 +252,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   canManageKas,
   canManageKasIncomeAndVerify,
   canEditOpeningBalance = false,
+  canSetCustomTransactionDateTime = false,
   assignedCoordinatorAccount = null,
   isOnline,
   rtSettings,
@@ -675,6 +688,50 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const [categoryManuallyEdited, setCategoryManuallyEdited] = useState(false);
   const [accountManuallyEdited, setAccountManuallyEdited] = useState(false);
 
+  // Custom Transaction Date & Time (khusus Admin & Bendahara)
+  const [adminTxDateText, setAdminTxDateText] = useState(() => formatDateDdMmmYy(new Date()));
+  const [adminTxTimeText, setAdminTxTimeText] = useState(() => formatTime24h(new Date()));
+  const [adminTxDateTimeCustom, setAdminTxDateTimeCustom] = useState(false);
+
+  // Saved Pengeluaran draft when Bendahara uses Pindah Buku Hutang shortcut
+  const [pendingExpenseAfterDebt, setPendingExpenseAfterDebt] = useState<{
+    sourceAccount: TransferAccountId;
+    paymentMethod: 'tunai' | 'transfer';
+    category: TransactionCategory;
+    amount: string;
+    title: string;
+    notes: string;
+    month: string;
+  } | null>(null);
+
+  const resetAdminTxDateTimeToNow = () => {
+    const now = new Date();
+    setAdminTxDateText(formatDateDdMmmYy(now));
+    setAdminTxTimeText(formatTime24h(now));
+    setAdminTxDateTimeCustom(false);
+  };
+
+  const resolveAdminTransactionDateIso = (): { iso?: string; error?: string } => {
+    if (!canSetCustomTransactionDateTime || !adminTxDateTimeCustom) {
+      return { iso: undefined };
+    }
+    const parsedDate = parseIndonesianDateInput(adminTxDateText);
+    if (!parsedDate) {
+      return {
+        error:
+          'Tanggal transaksi tidak valid. Gunakan format ddmmmyy atau 6 angka ddmmyy (contoh: 151262 untuk 15 Desember 1962).',
+      };
+    }
+    const parsedTime = parseTime24hInput(adminTxTimeText);
+    if (!parsedTime) {
+      return {
+        error:
+          'Jam transaksi tidak valid. Gunakan format 24 jam HH:mm atau 4 angka HHmm (contoh: 2130 untuk jam 21:30).',
+      };
+    }
+    return { iso: combineIndonesianDateTimeToIso(parsedDate, parsedTime) };
+  };
+
   const createAdminSplitItem = (
     category: TransactionCategory,
     startMonth: string,
@@ -903,8 +960,13 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
   const transferToParsed = parseTransferEndpoint(effectiveTransferToEndpoint);
   const effectiveTransferFromAccount: TransferAccountId = transferFromParsed.accountId;
   const effectiveTransferToAccount: TransferAccountId = transferToParsed.accountId;
+  const effectiveTransferFromKind = accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind;
   const effectiveTransferFromChannel: 'tunai' | 'transfer' =
-    transferFromParsed.fixedChannel ?? transferPaymentMethod;
+    transferFromParsed.fixedChannel ??
+    (effectiveTransferFromKind === 'receivable' || effectiveTransferFromKind === 'liability'
+      ? transferToParsed.fixedChannel
+      : null) ??
+    transferPaymentMethod;
   const effectiveTransferToChannel: 'tunai' | 'transfer' =
     transferToParsed.fixedChannel ?? effectiveTransferFromChannel;
   const isKeuRtInternalChannelTransfer =
@@ -1352,6 +1414,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     setTitleManuallyEdited(false);
     setCategoryManuallyEdited(false);
     setAccountManuallyEdited(true);
+    setPendingExpenseAfterDebt(null);
+    resetAdminTxDateTimeToNow();
     setShowDuesForm(false);
     setShowAdminEntryForm(true);
   };
@@ -1425,8 +1489,64 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     }
     setAdminType('transfer');
     setAccountManuallyEdited(true);
+    setPendingExpenseAfterDebt(null);
+    resetAdminTxDateTimeToNow();
     setShowDuesForm(false);
     setShowAdminEntryForm(true);
+  };
+
+  const openDebtShortcutFromExpense = () => {
+    const targetEndpoint: TransferEndpointId =
+      effectiveExpenseSourceAccount === 'keu_rt'
+        ? expensePaymentMethod === 'transfer'
+          ? 'keu_rt_bank'
+          : 'keu_rt_tunai'
+        : effectiveExpenseSourceAccount;
+    const neededAmount =
+      expenseBalanceCheck.shortfall > 0 ? expenseBalanceCheck.shortfall : parsedAdminAmount;
+    setPendingExpenseAfterDebt({
+      sourceAccount: effectiveExpenseSourceAccount,
+      paymentMethod: expensePaymentMethod,
+      category: adminCategory,
+      amount: adminAmount,
+      title: adminTitle,
+      notes: adminNotes,
+      month: adminMonth,
+    });
+    setFormError(null);
+    setFormSuccess(null);
+    setTransferFrom('pihak_ketiga_lainnya');
+    setTransferTo(targetEndpoint);
+    setTransferPaymentMethod(expensePaymentMethod);
+    setAdminMethod('pihak_ketiga_lainnya');
+    setAdminAmount(neededAmount > 0 ? formatNominalInput(neededAmount) : '');
+    setAdminTitle(
+      adminTitle.trim()
+        ? `Talangan hutang untuk ${adminTitle.trim()}`
+        : `Talangan hutang untuk pengeluaran ${activeAccountMeta.label}`
+    );
+    setAdminNotes(
+      `Menutup kekurangan saldo ${activeAccountMeta.label} (${expenseBalanceCheck.channelLabel})`
+    );
+    setAdminType('transfer');
+    setAccountManuallyEdited(true);
+    adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const restorePendingExpenseAfterDebt = () => {
+    if (!pendingExpenseAfterDebt) return;
+    setFormError(null);
+    setFormSuccess(null);
+    setExpenseSourceAccount(pendingExpenseAfterDebt.sourceAccount);
+    setExpensePaymentMethod(pendingExpenseAfterDebt.paymentMethod);
+    setAdminCategory(pendingExpenseAfterDebt.category);
+    setAdminAmount(pendingExpenseAfterDebt.amount);
+    setAdminTitle(pendingExpenseAfterDebt.title);
+    setAdminNotes(pendingExpenseAfterDebt.notes);
+    setAdminMonth(pendingExpenseAfterDebt.month);
+    setAdminType('expense');
+    setPendingExpenseAfterDebt(null);
+    adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const findActivityForTransaction = (tx: KasTransaction): ActivityRecord | null => {
@@ -1499,6 +1619,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     setTitleManuallyEdited(false);
     setAdminType('transfer');
     setAccountManuallyEdited(true);
+    setPendingExpenseAfterDebt(null);
+    resetAdminTxDateTimeToNow();
     setShowDuesForm(false);
     setShowAdminEntryForm(true);
   };
@@ -2037,6 +2159,14 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
     setFormSuccess(null);
     const numAmount = parseNominalInput(adminAmount);
 
+    const resolvedDateCheck = resolveAdminTransactionDateIso();
+    if (resolvedDateCheck.error) {
+      setFormError(resolvedDateCheck.error);
+      adminFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const customTransactionDateIso = resolvedDateCheck.iso;
+
     if (adminType === 'transfer') {
       const resolvedFromEndpoint: TransferEndpointId =
         isScopedCoordinator && assignedCoordinatorAccount
@@ -2048,8 +2178,13 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
       const toParsed = parseTransferEndpoint(resolvedToEndpoint);
       const resolvedFromAccount: TransferAccountId = fromParsed.accountId;
       const resolvedToAccount: TransferAccountId = toParsed.accountId;
+      const resolvedFromKind = accountSummaries.allById[resolvedFromAccount]?.meta.kind;
       const resolvedFromChannel: 'tunai' | 'transfer' =
-        fromParsed.fixedChannel ?? transferPaymentMethod;
+        fromParsed.fixedChannel ??
+        (resolvedFromKind === 'receivable' || resolvedFromKind === 'liability'
+          ? toParsed.fixedChannel
+          : null) ??
+        transferPaymentMethod;
       const resolvedToChannel: 'tunai' | 'transfer' =
         toParsed.fixedChannel ?? resolvedFromChannel;
       const isSameAccountChannelTransfer =
@@ -2109,6 +2244,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           billingMonth: adminMonth,
           title: adminTitle.trim(),
           notes: trimmedNotes,
+          transactionDateIso: customTransactionDateIso,
         });
         const sourceDisplayLabel =
           resolvedFromAccount === 'keu_rt'
@@ -2243,6 +2379,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
           houseBlock: effectiveAdminResident.houseBlock,
           familyStatus: residentFamStatus,
           periodMonths: itemIsIuran ? item.periodMonths : undefined,
+          transactionDateIso: customTransactionDateIso,
         };
       });
 
@@ -2380,6 +2517,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
         houseBlock: effectiveAdminResident?.houseBlock,
         familyStatus: residentFamStatus,
         periodMonths: isAdminIuranRt ? adminPeriodMonths : undefined,
+        transactionDateIso: customTransactionDateIso,
       });
       const accLabel = getPaymentMethodLabel(effectiveSubmitMethod);
       const flowLabel = adminType === 'income' ? 'Penerimaan' : 'Pengeluaran';
@@ -2839,7 +2977,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     </div>
                   </button>
 
-                  {(isReceivable && canRecordIncomeOrVerify) || canEditOpeningBalance ? (
+                  {((isReceivable || acc.meta.kind === 'liability') && canRecordIncomeOrVerify) ||
+                  canEditOpeningBalance ? (
                     <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
                       {isReceivable && canRecordIncomeOrVerify && (
                         <>
@@ -2865,6 +3004,30 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           )}
                         </>
                       )}
+                      {acc.meta.kind === 'liability' && canRecordIncomeOrVerify && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openTransferModal(acc.meta.id, 'keu_rt_tunai')}
+                            title={`Catat hutang / talangan dari ${acc.meta.label} ke Keu. RT`}
+                            className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-600 hover:border-amber-600 hover:text-white dark:hover:bg-amber-600 dark:hover:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
+                          >
+                            <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                            <span>Hutang / Talangan</span>
+                          </button>
+                          {acc.balance > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openTransferModal('keu_rt_bank', acc.meta.id)}
+                              title={`Catat pelunasan hutang dari Keu. RT ke ${acc.meta.label}`}
+                              className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-700 hover:border-emerald-700 hover:text-white dark:hover:bg-emerald-700 dark:hover:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
+                            >
+                              <ArrowUpRight className="w-3 h-3 shrink-0" />
+                              <span>Bayar Hutang</span>
+                            </button>
+                          )}
+                        </>
+                      )}
                       {canEditOpeningBalance && (
                         <button
                           type="button"
@@ -2874,9 +3037,7 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                               ? `Saldo awal saat ini: ${formatRupiah(acc.openingBalance)}`
                               : `Masukkan saldo awal ${acc.meta.label}`
                           }
-                          className={`${
-                            isReceivable && canRecordIncomeOrVerify ? 'w-full' : 'w-full'
-                          } min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 active:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap`}
+                          className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-emerald-700 dark:hover:bg-emerald-700 hover:border-emerald-700 dark:hover:border-emerald-700 hover:text-white dark:hover:text-white active:bg-emerald-700 active:text-white text-[10.5px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer touch-manipulation whitespace-nowrap"
                         >
                           <Pencil className="w-3 h-3 shrink-0" />
                           <span>Edit Saldo Awal</span>
@@ -4705,9 +4866,43 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                 )}
 
                 {formSuccess && (
-                  <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3.5 text-sm font-medium text-emerald-900 dark:text-emerald-200">
-                    {formSuccess}
+                  <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3.5 text-sm font-medium text-emerald-900 dark:text-emerald-200 space-y-2">
+                    <p>{formSuccess}</p>
+                    {pendingExpenseAfterDebt && (
+                      <button
+                        type="button"
+                        onClick={restorePendingExpenseAfterDebt}
+                        className="min-h-[36px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Lanjutkan Pengeluaran (Rp {pendingExpenseAfterDebt.amount || '0'})
+                        </span>
+                      </button>
+                    )}
                   </div>
+                )}
+
+                {canSetCustomTransactionDateTime && (
+                  <IndonesianDateTimePicker
+                    dateText={adminTxDateText}
+                    timeText={adminTxTimeText}
+                    isCustom={adminTxDateTimeCustom}
+                    onDateTextChange={(nextText, parsed: ParsedCalendarDate | null) => {
+                      setAdminTxDateText(nextText);
+                      setAdminTxDateTimeCustom(true);
+                      if (parsed && (adminType === 'expense' || adminType === 'transfer')) {
+                        setAdminMonth(
+                          `${parsed.year}-${String(parsed.month).padStart(2, '0')}`
+                        );
+                      }
+                    }}
+                    onTimeTextChange={(nextText, _parsed: ParsedTime24h | null) => {
+                      setAdminTxTimeText(nextText);
+                      setAdminTxDateTimeCustom(true);
+                    }}
+                    onResetToNow={resetAdminTxDateTimeToNow}
+                  />
                 )}
 
                 {adminType === 'transfer' ? (
@@ -4916,9 +5111,12 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                     </div>
 
                     {(() => {
+                      const fromKind =
+                        accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind;
                       const isRepaymentToFixedKeuRt =
-                        accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
-                          'receivable' && transferToParsed.fixedChannel !== null;
+                        fromKind === 'receivable' && transferToParsed.fixedChannel !== null;
+                      const isDebtFundingToFixedKeuRt =
+                        fromKind === 'liability' && transferToParsed.fixedChannel !== null;
                       return (
                         <div className="min-w-0">
                           <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
@@ -4926,6 +5124,8 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                               ? 'Alur Pindah Buku Keu. RT'
                               : isRepaymentToFixedKeuRt
                               ? 'Metode Penerimaan Pelunasan (Sesuai Tujuan)'
+                              : isDebtFundingToFixedKeuRt
+                              ? 'Metode Penerimaan Dana Hutang (Sesuai Tujuan)'
                               : transferFromParsed.fixedChannel !== null
                               ? 'Metode Pembayaran (Sesuai Sumber)'
                               : 'Metode Pembayaran'}
@@ -4951,6 +5151,21 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                               </span>
                               <span className="font-mono-num text-xs text-emerald-700 dark:text-emerald-300">
                                 Sisa Piutang:{' '}
+                                {formatRupiah(
+                                  accountSummaries.allById[effectiveTransferFromAccount]?.balance ||
+                                    0
+                                )}
+                              </span>
+                            </div>
+                          ) : isDebtFundingToFixedKeuRt ? (
+                            <div className="w-full min-h-[46px] px-3.5 py-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                {effectiveTransferToChannel === 'transfer'
+                                  ? 'Transfer · Masuk ke Rekening Bank Keu. RT'
+                                  : 'Tunai · Masuk ke Kas Tunai Keu. RT'}
+                              </span>
+                              <span className="font-mono-num text-xs text-amber-800 dark:text-amber-300">
+                                Sisa Hutang:{' '}
                                 {formatRupiah(
                                   accountSummaries.allById[effectiveTransferFromAccount]?.balance ||
                                     0
@@ -5245,6 +5460,22 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                                   </strong>
                                   .
                                 </p>
+                              ) : fromSummary?.meta.kind === 'liability' ? (
+                                <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 leading-snug">
+                                  <strong>Hutang / Talangan dari {fromAccountTitle}:</strong> Saldo{' '}
+                                  <strong>{toAccountTitle}</strong> bertambah agar mencukupi
+                                  kebutuhan pengeluaran, sekaligus tercatat sebagai{' '}
+                                  <strong>Sisa Hutang (Kewajiban RT)</strong> di akun{' '}
+                                  <strong>{fromAccountTitle}</strong>.
+                                </p>
+                              ) : toSummary?.meta.kind === 'liability' ? (
+                                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 leading-snug">
+                                  <strong>Pelunasan Hutang ke {toAccountTitle}:</strong> Saldo{' '}
+                                  <strong>{fromAccountTitle}</strong> berkurang dan{' '}
+                                  <strong>Sisa Hutang (Kewajiban RT)</strong> di akun{' '}
+                                  <strong>{toAccountTitle}</strong> berkurang sesuai nominal yang
+                                  dibayarkan.
+                                </p>
                               ) : (
                                 <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 leading-snug">
                                   Tercatat sebagai <strong>1 transaksi Pindah Buku</strong> dari{' '}
@@ -5266,6 +5497,12 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           : accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
                             'receivable'
                           ? 'Keterangan Pengembalian Pinjaman (Opsional)'
+                          : accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
+                            'liability'
+                          ? 'Keterangan Hutang / Nama Pemberi Talangan (Opsional)'
+                          : accountSummaries.allById[effectiveTransferToAccount]?.meta.kind ===
+                            'liability'
+                          ? 'Keterangan Pelunasan Hutang (Opsional)'
                           : 'Keterangan Pindah Buku (Opsional)'}
                       </label>
                       <input
@@ -5278,6 +5515,12 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             : accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
                               'receivable'
                             ? 'Contoh: Pelunasan / cicilan ke-1 dari Pihak ke-3'
+                            : accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
+                              'liability'
+                            ? 'Contoh: Talangan Bendahara / Hutang ke Pihak ke-3'
+                            : accountSummaries.allById[effectiveTransferToAccount]?.meta.kind ===
+                              'liability'
+                            ? 'Contoh: Pelunasan hutang talangan ke Pihak ke-3'
                             : transferPreviewSpecs.defaultTitle
                         }
                         value={adminTitle}
@@ -5299,6 +5542,9 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                           accountSummaries.allById[effectiveTransferToAccount]?.meta.kind ===
                           'receivable'
                             ? 'Keperluan pinjaman, tenggat pengembalian, atau no. referensi transfer'
+                            : accountSummaries.allById[effectiveTransferFromAccount]?.meta.kind ===
+                              'liability'
+                            ? 'Nama pihak pemberi talangan/hutang, keperluan, atau rencana pengembalian'
                             : 'Nomor referensi transfer / keterangan pindah buku'
                         }
                         className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
@@ -5950,12 +6196,30 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
                             </div>
                           )}
                           {expenseNotEnough && expenseBalanceCheck.errorMessage && (
-                            <div className="rounded-lg bg-red-100/80 dark:bg-red-950/60 border border-red-200 dark:border-red-800 px-3 py-2 text-red-700 dark:text-red-300 font-semibold flex items-start gap-2 leading-snug">
-                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                              <span>
-                                {expenseBalanceCheck.errorMessage} Transaksi pengeluaran tidak dapat
-                                dilakukan.
-                              </span>
+                            <div className="rounded-lg bg-red-100/80 dark:bg-red-950/60 border border-red-200 dark:border-red-800 px-3 py-2.5 text-red-700 dark:text-red-300 font-semibold space-y-2 leading-snug">
+                              <div className="flex items-start gap-2">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  {expenseBalanceCheck.errorMessage} Transaksi pengeluaran tidak
+                                  dapat dilakukan.
+                                </span>
+                              </div>
+                              {canRecordIncomeOrVerify &&
+                                accountSummaries.byId['pihak_ketiga_lainnya'] && (
+                                  <div className="pt-1.5 border-t border-red-200/80 dark:border-red-800/80 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                                      Jalan pintas hutang / talangan via Pindah Buku:
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={openDebtShortcutFromExpense}
+                                      className="min-h-[32px] px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                                    >
+                                      <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Pindah Buku Hutang (Pihak ke 3 lainnya)</span>
+                                    </button>
+                                  </div>
+                                )}
                             </div>
                           )}
                         </div>
@@ -6187,10 +6451,24 @@ export const CashflowAndDuesView: React.FC<CashflowAndDuesViewProps> = ({
 
               <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0 pb-safe">
                 {isInsufficientSourceBalance ? (
-                  <p className="text-xs font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>Saldo sumber tidak mencukupi</span>
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Saldo sumber tidak mencukupi</span>
+                    </p>
+                    {adminType === 'expense' &&
+                      canRecordIncomeOrVerify &&
+                      accountSummaries.byId['pihak_ketiga_lainnya'] && (
+                        <button
+                          type="button"
+                          onClick={openDebtShortcutFromExpense}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                          <span>Hutang · Pihak ke 3 lainnya</span>
+                        </button>
+                      )}
+                  </div>
                 ) : (
                   <span />
                 )}
