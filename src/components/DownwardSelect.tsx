@@ -24,6 +24,7 @@ interface DownwardSelectProps {
   className?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
+  menuHeader?: React.ReactNode;
 }
 
 interface MenuCoords {
@@ -44,6 +45,7 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
   className = '',
   searchable = false,
   searchPlaceholder = 'Cari...',
+  menuHeader,
 }) => {
   const [open, setOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -106,7 +108,7 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
     const maxLeft = Math.max(8, viewportW - desiredWidth - 8);
     const left = Math.min(Math.max(8, rect.left), maxLeft);
     const top = Math.min(rect.bottom + gap, viewportH - 140);
-    const availableBelow = Math.max(120, Math.min(300, viewportH - top - 12));
+    const availableBelow = Math.max(120, Math.min(320, viewportH - top - 12));
 
     return {
       top,
@@ -186,6 +188,8 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
     setOpen(false);
   };
 
+  const hasStickyTopBar = Boolean(searchable || menuHeader);
+
   return (
     <>
       <button
@@ -235,19 +239,22 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
             }}
             className="z-[120] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1 text-slate-900 dark:text-slate-100"
           >
-            {searchable && (
-              <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 px-2.5 pt-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder={searchPlaceholder}
-                    aria-label={searchPlaceholder}
-                    className="w-full min-h-[34px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
-                  />
-                </div>
+            {hasStickyTopBar && (
+              <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 px-2.5 pt-1.5 pb-2 border-b border-slate-100 dark:border-slate-800 space-y-1.5">
+                {searchable && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      placeholder={searchPlaceholder}
+                      aria-label={searchPlaceholder}
+                      className="w-full min-h-[34px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                    />
+                  </div>
+                )}
+                {menuHeader}
               </div>
             )}
 
@@ -283,7 +290,11 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
 
                 {filteredGroups.map((grp) => (
                   <div key={grp.label} className="mt-1 first:mt-0">
-                    <div className="px-3 py-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border-y border-slate-100 dark:border-slate-800/80 sticky top-0">
+                    <div
+                      className={`px-3 py-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/80 border-y border-slate-100 dark:border-slate-800/80 ${
+                        hasStickyTopBar ? '' : 'sticky top-0'
+                      }`}
+                    >
                       {grp.label}
                     </div>
                     {grp.options.map((opt) => {
