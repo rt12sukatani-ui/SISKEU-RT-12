@@ -178,6 +178,13 @@ export interface RbacContext {
   canManageSettings: boolean;
 }
 
+export interface CustomTariffRule {
+  amount: number;
+  effectiveFrom: string; // 'YYYY-MM'
+  effectiveTo?: string;  // optional 'YYYY-MM' (inclusive); omitted = seterusnya
+  reason?: string;
+}
+
 export interface ResidentPublic {
   uid: string;
   username?: string;
@@ -190,6 +197,7 @@ export interface ResidentPublic {
   residentStatus: ResidentStatus;
   familyStatus?: FamilyStatus;
   familyStatusLog?: string[];
+  customTariff?: CustomTariffRule;
   lastPaidMonth?: string;
   verificationStatus?: VerificationStatus;
   elderlyMode: boolean;
@@ -207,6 +215,7 @@ export interface ResidentRegistryEntry {
   permissions?: RbacPermission[];
   residentStatus: ResidentStatus;
   familyStatus: FamilyStatus;
+  customTariff?: CustomTariffRule;
   verificationStatus?: VerificationStatus;
   claimedUid: string;
   claimedUsername?: string;
@@ -314,6 +323,8 @@ export interface KasTransaction {
   transferToAccount?: TransferAccountId;
   transferFromChannel?: 'tunai' | 'transfer';
   transferToChannel?: 'tunai' | 'transfer';
+  transferSourceTxId?: string;
+  transferSourceTxIds?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
   isOfflinePending?: boolean;

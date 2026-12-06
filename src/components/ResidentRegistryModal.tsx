@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type {
   ActivityRecord,
+  CustomTariffRule,
   FamilyStatus,
   LoginRole,
   PengurusPosition,
@@ -31,7 +32,16 @@ import type {
   SheetDbInfo,
   VerificationStatus,
 } from '../types';
-import { FAMILY_STATUS_LABELS } from '../utils/format';
+import {
+  FAMILY_STATUS_LABELS,
+  formatMonthLabel,
+  formatNominalInput,
+  formatRupiah,
+  getCurrentYearMonth,
+  getRequiredTariff,
+  isCustomTariffActiveForMonth,
+  parseNominalInput,
+} from '../utils/format';
 import {
   DEFAULT_PERMISSIONS_BY_POSITION,
   getCoordinatorAccountForPosition,
@@ -68,6 +78,7 @@ interface ResidentRegistryModalProps {
     permissions?: RbacPermission[];
     residentStatus: ResidentStatus;
     familyStatus: FamilyStatus;
+    customTariff?: CustomTariffRule | null;
   }) => Promise<void>;
   onBulkImport: (
     items: Array<{
@@ -88,6 +99,7 @@ interface ResidentRegistryModalProps {
       houseBlock: string;
       residentStatus: ResidentStatus;
       familyStatus: FamilyStatus;
+      customTariff?: CustomTariffRule | null;
     }
   ) => Promise<void>;
   onUpdateRbac: (
@@ -161,6 +173,11 @@ export const ResidentRegistryModal: React.FC<ResidentRegistryModalProps> = ({
   const [editHouseBlock, setEditHouseBlock] = useState('');
   const [editResidentStatus, setEditResidentStatus] = useState<ResidentStatus>('tetap');
   const [editFamilyStatus, setEditFamilyStatus] = useState<FamilyStatus>('umum');
+  const [editCustomTariffEnabled, setEditCustomTariffEnabled] = useState(false);
+  const [editCustomTariffAmount, setEditCustomTariffAmount] = useState('');
+  const [editCustomTariffFrom, setEditCustomTariffFrom] = useState(getCurrentYearMonth());
+  const [editCustomTariffTo, setEditCustomTariffTo] = useState('');
+  const [editCustomTariffReason, setEditCustomTariffReason] = useState('');
 
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkText, setBulkText] = useState('');
@@ -469,23 +486,79 @@ export const ResidentRegistryModal: React.FC<ResidentRegistryModalProps> = ({
         : entry.residentStatus
     );
     setEditFamilyStatus(entry.familyStatus);
+    if (entry.customTariff) {
+      setEditCustomTariffEnabled(true);
+      setEditCustomTariffAmount(
+        entry.customTariff.amount === 0
+          ? '0'
+          : formatNominalInput(entry.customTariff.amount)
+      );
+      setEditCustomTariffFrom(entry.customTariff.effectiveFrom || getCurrentYearMonth());
+      setEditCustomTariffTo(entry.customTariff.effectiveTo || '');
+      setEditCustomTariffReason(entry.customTariff.reason || '');
+    } else {
+      setEditCustomTariffEnabled(false);
+      setEditCustomTariffAmount('');
+      setEditCustomTariffFrom(getCurrentYearMonth());
+      setEditCustomTariffTo('');
+      setEditCustomTariffReason('');
+    }
   };
 
   const handleSaveInlineDetails = async (entry: ResidentRegistryEntry) => {
     if (!onUpdateEntryDetails || !editFullName.trim() || !editHouseBlock.trim()) return;
-    setBusy(true);
     setFeedback(null);
     setErrorMsg(null);
+
+    let customTariffPayload: CustomTariffRule | null = null;
+    if (editCustomTariffEnabled && editResidentStatus !== 'non_partisipan') {
+      const trimmedAmt = editCustomTariffAmount.trim();
+      if (!trimmedAmt) {
+        setErrorMsg(
+          'Masukkan nominal Tarif Iuran Khusus (isi 0 jika warga dibebaskan sementara).'
+        );
+        return;
+      }
+      const parsedAmount = trimmedAmt === '0' ? 0 : parseNominalInput(trimmedAmt);
+      if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+        setErrorMsg('Nominal Tarif Iuran Khusus tidak valid.');
+        return;
+      }
+      if (!/^\d{4}-\d{2}$/.test(editCustomTariffFrom)) {
+        setErrorMsg('Pilih bulan mulai berlaku Tarif Iuran Khusus.');
+        return;
+      }
+      const trimmedTo = editCustomTariffTo.trim();
+      if (trimmedTo && (!/^\d{4}-\d{2}$/.test(trimmedTo) || trimmedTo < editCustomTariffFrom)) {
+        setErrorMsg('Bulan akhir berlaku tidak boleh lebih awal dari bulan mulai berlaku.');
+        return;
+      }
+      customTariffPayload = {
+        amount: parsedAmount,
+        effectiveFrom: editCustomTariffFrom,
+        ...(trimmedTo ? { effectiveTo: trimmedTo } : {}),
+        ...(editCustomTariffReason.trim()
+          ? { reason: editCustomTariffReason.trim().slice(0, 120) }
+          : {}),
+      };
+    }
+
+    setBusy(true);
     try {
       await onUpdateEntryDetails(entry, {
         fullName: editFullName.trim(),
         houseBlock: editHouseBlock.trim(),
         residentStatus: editResidentStatus,
         familyStatus: editFamilyStatus,
+        customTariff: customTariffPayload,
       });
       setEditingDetailsId(null);
       setFeedback(
-        `Data "${editFullName.trim()}" (${editHouseBlock.trim()}) berhasil diperbarui di Database Warga.`
+        customTariffPayload
+          ? `Data "${editFullName.trim()}" (${editHouseBlock.trim()}) diperbarui dengan Tarif Pengecualian ${formatRupiah(
+              customTariffPayload.amount
+            )}/bln.`
+          : `Data "${editFullName.trim()}" (${editHouseBlock.trim()}) berhasil diperbarui di Database Warga.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui data warga.');
@@ -1151,6 +1224,27 @@ export const ResidentRegistryModal: React.FC<ResidentRegistryModalProps> = ({
                             Kewenangan Khusus Kegiatan {coordActivityName || 'Terkait'}: Akun Keuangan, Kategori &amp; Transaksi {coordActivityName || 'Terkait'}
                           </p>
                         )}
+                        {entry.customTariff && !isNonPart && (() => {
+                          const ct = entry.customTariff;
+                          const nowYm = getCurrentYearMonth();
+                          const isActiveNow = isCustomTariffActiveForMonth(ct, nowYm);
+                          const isFuture = ct.effectiveFrom > nowYm;
+                          const periodText = ct.effectiveTo
+                            ? `${formatMonthLabel(ct.effectiveFrom)} – ${formatMonthLabel(ct.effectiveTo)}`
+                            : `mulai ${formatMonthLabel(ct.effectiveFrom)} – seterusnya`;
+                          return (
+                            <p className="text-[11px] text-violet-700 dark:text-violet-300 mt-1 leading-snug">
+                              <span className="font-bold">
+                                Tarif Pengecualian{isActiveNow ? '' : isFuture ? ' (Terjadwal)' : ' (Berakhir)'}:
+                              </span>{' '}
+                              <span className="font-mono-num font-bold">{formatRupiah(ct.amount)}/bln</span>{' '}
+                              <span className="text-violet-600/90 dark:text-violet-400/90">
+                                ({periodText})
+                              </span>
+                              {ct.reason ? ` · ${ct.reason}` : ''}
+                            </p>
+                          );
+                        })()}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-start sm:justify-end gap-1.5 w-full sm:w-auto shrink-0 pt-2 sm:pt-0 border-t border-slate-100 dark:border-slate-800 sm:border-t-0">
@@ -1359,10 +1453,126 @@ export const ResidentRegistryModal: React.FC<ResidentRegistryModalProps> = ({
                             />
                           </div>
                         </div>
-                        {editResidentStatus === 'non_partisipan' && (
+                        {editResidentStatus === 'non_partisipan' ? (
                           <p className="text-[11px] text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800/80 rounded-lg px-2.5 py-1.5">
                             Warga dengan status hunian <strong>Non-Partisipan</strong> masuk ke Kelompok Non-Partisipan dan tidak memiliki kewajiban iuran bulanan RT.
                           </p>
+                        ) : (
+                          <div className="rounded-lg border border-violet-200/85 dark:border-violet-800/70 bg-violet-50/50 dark:bg-violet-950/20 p-3 space-y-2.5">
+                            <label className="flex items-start gap-2 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={editCustomTariffEnabled}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setEditCustomTariffEnabled(checked);
+                                  if (checked && !editCustomTariffFrom) {
+                                    setEditCustomTariffFrom(getCurrentYearMonth());
+                                  }
+                                }}
+                                className="mt-0.5 h-4 w-4 rounded border-violet-300 text-violet-700 focus:ring-violet-600 accent-violet-700 cursor-pointer shrink-0"
+                              />
+                              <span className="min-w-0">
+                                <span className="block text-xs font-bold text-violet-900 dark:text-violet-200">
+                                  Gunakan Tarif Iuran Khusus (Pengecualian)
+                                </span>
+                                <span className="block text-[11px] text-slate-600 dark:text-slate-400 leading-snug mt-0.5">
+                                  Menentukan tarif tersendiri hanya untuk warga ini (tarif standar:{' '}
+                                  <span className="font-mono-num font-semibold">
+                                    {formatRupiah(getRequiredTariff(editFamilyStatus))}/bln
+                                  </span>
+                                  ). Tagihan bulan-bulan sebelumnya tetap aman.
+                                </span>
+                              </span>
+                            </label>
+
+                            {editCustomTariffEnabled && (
+                              <div className="space-y-2.5 pt-1 border-t border-violet-200/70 dark:border-violet-800/50">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                                      Nominal Tarif Khusus (Rp/bln)
+                                    </label>
+                                    <div className="relative">
+                                      <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400 select-none">
+                                        Rp
+                                      </span>
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        placeholder="0 atau mis. 50.000"
+                                        value={editCustomTariffAmount}
+                                        onChange={(e) => {
+                                          const raw = e.target.value.replace(/\D/g, '');
+                                          if (!raw) {
+                                            setEditCustomTariffAmount('');
+                                          } else if (/^0+$/.test(raw)) {
+                                            setEditCustomTariffAmount('0');
+                                          } else {
+                                            setEditCustomTariffAmount(formatNominalInput(raw));
+                                          }
+                                        }}
+                                        className="w-full min-h-[38px] pl-8 pr-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-num font-semibold"
+                                      />
+                                    </div>
+                                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                      Isi 0 jika dibebaskan sementara.
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                                      Berlaku Mulai Bulan
+                                    </label>
+                                    <input
+                                      type="month"
+                                      value={editCustomTariffFrom}
+                                      onChange={(e) => setEditCustomTariffFrom(e.target.value)}
+                                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <div className="flex items-center justify-between mb-1">
+                                      <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                        Sampai Bulan (Opsional)
+                                      </label>
+                                      {editCustomTariffTo && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditCustomTariffTo('')}
+                                          className="text-[10px] font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+                                        >
+                                          Seterusnya
+                                        </button>
+                                      )}
+                                    </div>
+                                    <input
+                                      type="month"
+                                      min={editCustomTariffFrom || undefined}
+                                      value={editCustomTariffTo}
+                                      onChange={(e) => setEditCustomTariffTo(e.target.value)}
+                                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                                    />
+                                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                      Kosongkan jika berlaku seterusnya.
+                                    </p>
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                                    Alasan / Keterangan Pengecualian (Opsional)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    maxLength={120}
+                                    placeholder="Contoh: Keringanan hasil musyawarah pengurus RT"
+                                    value={editCustomTariffReason}
+                                    onChange={(e) => setEditCustomTariffReason(e.target.value)}
+                                    className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         )}
                         <div className="flex justify-end gap-2">
                           <CancelButton

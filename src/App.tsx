@@ -96,6 +96,7 @@ import type {
   AppTab,
   AppUserSession,
   BannerSlide,
+  CustomTariffRule,
   EmergencyAlert,
   EmergencyType,
   FamilyStatus,
@@ -146,6 +147,7 @@ import {
   getPaymentMethodLabel,
   getEffectiveFamilyStatusChangeMonth,
   getRequiredTariff,
+  getResidentEffectiveTariffForMonth,
   getResidentFamilyStatusForMonth,
   getTransferAccountMeta,
   getTransferLegSpecs,
@@ -157,6 +159,7 @@ import {
   isTransactionCancelledOrRejected,
   isTransactionForResident,
   isTransactionOwnedByUser,
+  normalizeCustomTariffRule,
   normalizeFinancialAccountRecords,
   normalizeTransferAccount,
   sendBrowserPush,
@@ -420,6 +423,9 @@ function buildInstantHydration() {
       familyStatusLog: matchedProf?.familyStatusLog?.length
         ? matchedProf.familyStatusLog
         : [`${getCurrentYearMonth()}:${matchedReg?.familyStatus || 'umum'}`],
+      ...(matchedReg?.customTariff || matchedProf?.customTariff
+        ? { customTariff: matchedReg?.customTariff ?? matchedProf?.customTariff }
+        : {}),
       verificationStatus: 'verified',
       elderlyMode: matchedProf?.elderlyMode ?? false,
       communityId: matchedProf?.communityId || 'warga_rt',
@@ -679,7 +685,39 @@ export default function App() {
         [...snap.registryEntries].sort((a, b) => a.houseBlock.localeCompare(b.houseBlock))
       );
       setUserAccounts(snap.userAccounts);
-      setResidents([...snap.users].sort((a, b) => a.houseBlock.localeCompare(b.houseBlock)));
+      const regById = new Map(snap.registryEntries.map((e) => [e.registryId, e]));
+      const regByUid = new Map(
+        snap.registryEntries.filter((e) => e.claimedUid).map((e) => [e.claimedUid, e])
+      );
+      const syncedUsers: ResidentPublic[] = snap.users.map((u): ResidentPublic => {
+        const matchedReg = (u.registryId ? regById.get(u.registryId) : undefined) || regByUid.get(u.uid);
+        const resolvedCustomTariff = matchedReg ? matchedReg.customTariff : u.customTariff;
+        if (resolvedCustomTariff) {
+          return { ...u, customTariff: resolvedCustomTariff };
+        }
+        if (u.customTariff && matchedReg && !matchedReg.customTariff) {
+          const { customTariff: _removed, ...rest } = u;
+          return rest;
+        }
+        return u;
+      });
+      setResidents([...syncedUsers].sort((a, b) => a.houseBlock.localeCompare(b.houseBlock)));
+      if (currentUser) {
+        const matchedMe = syncedUsers.find((u) => u.uid === currentUser.uid);
+        if (matchedMe) {
+          setProfile((prev) => {
+            if (!prev || prev.uid !== matchedMe.uid) return prev;
+            const prevJson = JSON.stringify(prev.customTariff || null);
+            const nextJson = JSON.stringify(matchedMe.customTariff || null);
+            if (prevJson === nextJson) return prev;
+            if (matchedMe.customTariff) {
+              return { ...prev, customTariff: matchedMe.customTariff };
+            }
+            const { customTariff: _removed, ...rest } = prev;
+            return rest;
+          });
+        }
+      }
       setAdminRecords(snap.admins);
       setPrivateDataRecords(snap.privateData);
       const nextCategories = snap.categories || [];
@@ -1090,6 +1128,9 @@ export default function App() {
           familyStatusLog: existingProf?.familyStatusLog?.length
             ? existingProf.familyStatusLog
             : [`${getCurrentYearMonth()}:${reg.familyStatus || 'umum'}`],
+          ...(reg.customTariff || existingProf?.customTariff
+            ? { customTariff: reg.customTariff ?? existingProf?.customTariff }
+            : {}),
           verificationStatus: 'verified',
           elderlyMode: existingProf?.elderlyMode ?? false,
           communityId: existingProf?.communityId || 'warga_rt',
@@ -1673,6 +1714,7 @@ export default function App() {
             (isKoordinator ? 'non_partisipan' : isPrivileged ? 'pengurus' : 'tetap'),
           familyStatus: reg.familyStatus || 'umum',
           familyStatusLog: [`${getCurrentYearMonth()}:${reg.familyStatus || 'umum'}`],
+          ...(reg.customTariff ? { customTariff: reg.customTariff } : {}),
           verificationStatus: 'verified',
           elderlyMode: false,
           communityId: 'warga_rt',
@@ -1695,6 +1737,7 @@ export default function App() {
             userProf.residentStatus ||
             (isKoordinator ? 'non_partisipan' : isPrivileged ? 'pengurus' : 'tetap'),
           familyStatus: reg.familyStatus || userProf.familyStatus || 'umum',
+          customTariff: reg.customTariff,
           verificationStatus: 'verified',
         };
       }
@@ -2013,6 +2056,7 @@ export default function App() {
           (isKoordinatorReg ? 'non_partisipan' : effectiveRegRole === 'pengurus' ? 'pengurus' : 'tetap'),
         familyStatus: reg.familyStatus || 'umum',
         familyStatusLog: [`${getCurrentYearMonth()}:${reg.familyStatus || 'umum'}`],
+        ...(reg.customTariff ? { customTariff: reg.customTariff } : {}),
         verificationStatus: 'verified',
         elderlyMode: false,
         communityId: 'warga_rt',
@@ -3221,6 +3265,8 @@ export default function App() {
     title: string;
     notes: string;
     transactionDateIso?: string;
+    sourceTransactionId?: string;
+    sourceTransactionIds?: string[];
   }) => {
     if (!currentUser || !profile) return;
     if (isMutatingRef.current) return;
@@ -3311,6 +3357,18 @@ export default function App() {
       const transferTitle = (
         customTitle ? `${specs.defaultTitle} · ${customTitle}` : specs.defaultTitle
       ).slice(0, 120);
+      const normalizedSourceIds = Array.from(
+        new Set(
+          (data.sourceTransactionIds && data.sourceTransactionIds.length > 0
+            ? data.sourceTransactionIds
+            : data.sourceTransactionId
+            ? [data.sourceTransactionId]
+            : []
+          )
+            .map((id) => id.trim())
+            .filter(Boolean)
+        )
+      );
       const transferTx: KasTransaction = {
         id: generateRecordId('tx'),
         type: specs.fromType,
@@ -3336,6 +3394,12 @@ export default function App() {
         transferToAccount: data.toAccount,
         transferFromChannel: fromChannel,
         transferToChannel: toChannel,
+        ...(normalizedSourceIds.length > 0
+          ? {
+              transferSourceTxId: normalizedSourceIds[0],
+              transferSourceTxIds: normalizedSourceIds,
+            }
+          : {}),
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -3347,6 +3411,219 @@ export default function App() {
       showToast(
         'Pindah Buku Berhasil',
         `${fromLabel} → ${toLabel} · ${formatRupiah(data.amount)}`
+      );
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
+      else throw err;
+    } finally {
+      isMutatingRef.current = false;
+    }
+  };
+
+  const handleAdminTransferAccountsBatch = async (
+    items: Array<{
+      fromAccount: TransferAccountId;
+      toAccount: TransferAccountId;
+      fromChannel?: 'tunai' | 'transfer';
+      toChannel?: 'tunai' | 'transfer';
+      amount: number;
+      billingMonth: string;
+      title: string;
+      notes: string;
+      transactionDateIso?: string;
+      sourceTransactionId?: string;
+      sourceTransactionIds?: string[];
+    }>
+  ) => {
+    if (!currentUser || !profile || !rbac.canManageKas) return;
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      await handleAdminTransferAccounts(items[0]);
+      return;
+    }
+
+    const conn = requireActiveSheet();
+    if (!conn || !sheetInfo) return;
+
+    // Validate every transfer item and cumulative source outflow before writing anything
+    const cumulativeOutflowBySourceChannel = new Map<
+      string,
+      { sourceAccountId: TransferAccountId; channel: 'tunai' | 'transfer'; total: number }
+    >();
+
+    for (const item of items) {
+      const fromChannel: 'tunai' | 'transfer' = item.fromChannel === 'tunai' ? 'tunai' : 'transfer';
+      const toChannel: 'tunai' | 'transfer' =
+        item.toChannel === 'tunai' || item.toChannel === 'transfer' ? item.toChannel : fromChannel;
+      const isSameAccountChannelTransfer =
+        item.fromAccount === 'keu_rt' &&
+        item.toAccount === 'keu_rt' &&
+        fromChannel !== toChannel;
+      if (item.fromAccount === item.toAccount && !isSameAccountChannelTransfer) {
+        throw new Error('Akun asal dan akun tujuan pindah buku tidak boleh sama.');
+      }
+      if (
+        rbac.assignedCoordinatorAccount &&
+        !rbac.canManageKasIncomeAndVerify &&
+        (item.fromAccount !== rbac.assignedCoordinatorAccount || item.toAccount !== 'keu_rt')
+      ) {
+        throw new Error(
+          'Transaksi Pindah Buku bagi Koordinator hanya dapat dilakukan 1 arah dari akun keuangannya sendiri ke Keu. RT.'
+        );
+      }
+      if (!item.amount || item.amount <= 0) {
+        throw new Error('Nominal pindah buku tidak valid.');
+      }
+      const specs = getTransferLegSpecs(item.fromAccount, item.toAccount, item.amount, {
+        fromChannel: item.fromAccount === 'keu_rt' ? fromChannel : undefined,
+        toChannel: item.toAccount === 'keu_rt' ? toChannel : undefined,
+      });
+      if (specs.fromDelta < 0) {
+        const key = `${item.fromAccount}::${fromChannel}`;
+        const prev = cumulativeOutflowBySourceChannel.get(key);
+        cumulativeOutflowBySourceChannel.set(key, {
+          sourceAccountId: item.fromAccount,
+          channel: fromChannel,
+          total: (prev?.total || 0) + item.amount,
+        });
+      }
+    }
+
+    for (const check of cumulativeOutflowBySourceChannel.values()) {
+      const balanceCheck = validateSourceAccountBalance({
+        transactions,
+        sourceAccountId: check.sourceAccountId,
+        channel: check.channel,
+        amount: check.total,
+        enforceForDelta: 'negative',
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!balanceCheck.sufficient) {
+        throw new Error(
+          balanceCheck.errorMessage ||
+            'Saldo akun sumber tidak mencukupi untuk total transaksi pindah buku.'
+        );
+      }
+    }
+
+    isMutatingRef.current = true;
+    try {
+      const baseDateMs =
+        rbac.canManageFinanceConfig && items[0].transactionDateIso
+          ? Date.parse(items[0].transactionDateIso)
+          : NaN;
+      const resolvedBaseMs = Number.isFinite(baseDateMs) ? baseDateMs : Date.now();
+
+      const createdTxs: KasTransaction[] = items.map((item, idx) => {
+        const fromChannel: 'tunai' | 'transfer' =
+          item.fromChannel === 'tunai' ? 'tunai' : 'transfer';
+        const toChannel: 'tunai' | 'transfer' =
+          item.toChannel === 'tunai' || item.toChannel === 'transfer'
+            ? item.toChannel
+            : fromChannel;
+        const specs = getTransferLegSpecs(item.fromAccount, item.toAccount, item.amount, {
+          fromChannel: item.fromAccount === 'keu_rt' ? fromChannel : undefined,
+          toChannel: item.toAccount === 'keu_rt' ? toChannel : undefined,
+        });
+        const fromLabel =
+          item.fromAccount === 'keu_rt'
+            ? fromChannel === 'transfer'
+              ? 'Keu. RT (Bank)'
+              : 'Keu. RT (Tunai)'
+            : getPaymentMethodLabel(item.fromAccount);
+        const toLabel =
+          item.toAccount === 'keu_rt'
+            ? toChannel === 'transfer'
+              ? 'Keu. RT (Bank)'
+              : 'Keu. RT (Tunai)'
+            : getPaymentMethodLabel(item.toAccount);
+        const rawCustomTitle = item.title.trim();
+        const customTitle =
+          rawCustomTitle && rawCustomTitle.toLowerCase() !== specs.defaultTitle.toLowerCase()
+            ? rawCustomTitle
+            : '';
+        const cleanBaseNotes = item.notes
+          .replace(/\s*\(?\s*Metode:\s*(Transfer|Tunai)\s*\)?/gi, '')
+          .trim();
+        const methodFlowTag =
+          fromChannel !== toChannel
+            ? `Metode: ${fromChannel === 'transfer' ? 'Bank → Tunai' : 'Tunai → Bank'}`
+            : `Metode: ${fromChannel === 'transfer' ? 'Transfer' : 'Tunai'}`;
+        const sourcePaymentMethod: PaymentMethod =
+          item.fromAccount === 'keu_rt'
+            ? fromChannel === 'transfer'
+              ? 'transfer'
+              : 'tunai'
+            : item.fromAccount;
+        const itemIso = new Date(resolvedBaseMs + idx * 1000).toISOString();
+        const transferTitle = (
+          customTitle ? `${specs.defaultTitle} · ${customTitle}` : specs.defaultTitle
+        ).slice(0, 120);
+        const normalizedSourceIds = Array.from(
+          new Set(
+            (item.sourceTransactionIds && item.sourceTransactionIds.length > 0
+              ? item.sourceTransactionIds
+              : item.sourceTransactionId
+              ? [item.sourceTransactionId]
+              : []
+            )
+              .map((id) => id.trim())
+              .filter(Boolean)
+          )
+        );
+        return {
+          id: generateRecordId('tx'),
+          type: specs.fromType,
+          category: 'pindah_buku',
+          title: transferTitle,
+          amount: item.amount,
+          billingMonth: item.billingMonth,
+          residentUid: currentUser.uid,
+          residentName: profile.displayName.slice(0, 80),
+          houseBlock: profile.houseBlock.slice(0, 30),
+          paymentMethod: sourcePaymentMethod,
+          proofImageData: '',
+          status: 'approved',
+          verifiedBy: currentUser.uid,
+          rejectionReason: '',
+          notes: (cleanBaseNotes
+            ? `Pindah buku dari ${fromLabel} ke ${toLabel} · ${cleanBaseNotes} (${methodFlowTag})`
+            : `Pindah buku dari ${fromLabel} ke ${toLabel} (${methodFlowTag})`
+          ).slice(0, 300),
+          communityId: 'warga_rt',
+          createdByUid: currentUser.uid,
+          transferFromAccount: item.fromAccount,
+          transferToAccount: item.toAccount,
+          transferFromChannel: fromChannel,
+          transferToChannel: toChannel,
+          ...(normalizedSourceIds.length > 0
+            ? {
+                transferSourceTxId: normalizedSourceIds[0],
+                transferSourceTxIds: normalizedSourceIds,
+              }
+            : {}),
+          createdAt: itemIso,
+          updatedAt: itemIso,
+        };
+      });
+
+      await appendSheetRows(
+        conn,
+        SHEET_TABS.TRANSACTIONS,
+        createdTxs.map((tx) => transactionToRow(tx))
+      );
+      const createdIdSet = new Set(createdTxs.map((t) => t.id));
+      setTransactions((prev) =>
+        sortByCreatedAtDesc([...createdTxs, ...prev.filter((t) => !createdIdSet.has(t.id))])
+      );
+      await refreshSpreadsheetData(conn, true);
+      const summaryParts = items.map(
+        (it) => `${getPaymentMethodLabel(it.toAccount)} (${formatRupiah(it.amount)})`
+      );
+      showToast(
+        `Pindah Buku Berhasil (${items.length} Akun)`,
+        summaryParts.join(' · ')
       );
     } catch (err) {
       if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
@@ -3812,6 +4089,7 @@ export default function App() {
       transferToAccount?: TransferAccountId;
       transferFromChannel?: 'tunai' | 'transfer';
       transferToChannel?: 'tunai' | 'transfer';
+      transferSourceTxIds?: string[];
     }
   ) => {
     if (!currentUser || !profile) return;
@@ -3943,6 +4221,17 @@ export default function App() {
       ...(nextTransferToAccount ? { transferToAccount: nextTransferToAccount } : {}),
       ...(nextTransferFromChannel ? { transferFromChannel: nextTransferFromChannel } : {}),
       ...(nextTransferToChannel ? { transferToChannel: nextTransferToChannel } : {}),
+      ...(updates.transferSourceTxIds !== undefined
+        ? (() => {
+            const cleanIds = Array.from(
+              new Set(updates.transferSourceTxIds.map((id) => id.trim()).filter(Boolean))
+            );
+            return {
+              transferSourceTxId: cleanIds[0],
+              transferSourceTxIds: cleanIds.length > 0 ? cleanIds : undefined,
+            };
+          })()
+        : {}),
       proofImageData:
         updates.proofImageData !== undefined ? updates.proofImageData : tx.proofImageData || '',
       notes: updates.notes.trim().slice(0, 300),
@@ -4213,6 +4502,7 @@ export default function App() {
       transferToAccount?: TransferAccountId;
       transferFromChannel?: 'tunai' | 'transfer';
       transferToChannel?: 'tunai' | 'transfer';
+      transferSourceTxIds?: string[];
     }
   ) => {
     if (!currentUser || !profile) return;
@@ -4359,6 +4649,24 @@ export default function App() {
       ...(nextTransferToAccount ? { transferToAccount: nextTransferToAccount } : {}),
       ...(nextTransferFromChannel ? { transferFromChannel: nextTransferFromChannel } : {}),
       ...(nextTransferToChannel ? { transferToChannel: nextTransferToChannel } : {}),
+      ...(() => {
+        const resolvedIds =
+          updates.transferSourceTxIds !== undefined
+            ? Array.from(
+                new Set(updates.transferSourceTxIds.map((id) => id.trim()).filter(Boolean))
+              )
+            : originalTx.transferSourceTxIds && originalTx.transferSourceTxIds.length > 0
+            ? originalTx.transferSourceTxIds
+            : originalTx.transferSourceTxId
+            ? [originalTx.transferSourceTxId]
+            : [];
+        return resolvedIds.length > 0
+          ? {
+              transferSourceTxId: resolvedIds[0],
+              transferSourceTxIds: resolvedIds,
+            }
+          : {};
+      })(),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -4663,9 +4971,11 @@ export default function App() {
     try {
       const nowIso = new Date().toISOString();
       const rows = unpaidResidents.map((res) => {
-        const resTariff = getRequiredTariff(
-          getResidentFamilyStatusForMonth(res, yearMonth, transactions)
-        );
+        const resTariff = getResidentEffectiveTariffForMonth(
+          res,
+          yearMonth,
+          transactions
+        ).tariff;
         return notificationToRow({
           id: generateRecordId('ntf'),
           targetUid: res.uid,
@@ -5475,6 +5785,7 @@ export default function App() {
     permissions?: RbacPermission[];
     residentStatus: ResidentStatus;
     familyStatus: FamilyStatus;
+    customTariff?: CustomTariffRule | null;
   }) => {
     if (!currentUser) return;
     const conn = requireActiveSheet();
@@ -5519,6 +5830,7 @@ export default function App() {
           : effectiveRole === 'pengurus'
           ? 'pengurus'
           : data.residentStatus;
+      const normalizedCustomTariff = normalizeCustomTariffRule(data.customTariff);
       const entry: ResidentRegistryEntry = existing
         ? {
             ...existing,
@@ -5529,6 +5841,7 @@ export default function App() {
             permissions: isPrivilegedEntry ? permissions : undefined,
             residentStatus: resolvedStatus,
             familyStatus: data.familyStatus,
+            customTariff: normalizedCustomTariff,
             verificationStatus: existing.verificationStatus || 'verified',
             updatedAt: nowIso,
           }
@@ -5542,6 +5855,7 @@ export default function App() {
               : {}),
             residentStatus: resolvedStatus,
             familyStatus: data.familyStatus,
+            ...(normalizedCustomTariff ? { customTariff: normalizedCustomTariff } : {}),
             verificationStatus: 'verified',
             claimedUid: '',
             claimedUsername: '',
@@ -5876,6 +6190,7 @@ export default function App() {
       houseBlock: string;
       residentStatus: ResidentStatus;
       familyStatus: FamilyStatus;
+      customTariff?: CustomTariffRule | null;
     }
   ) => {
     if (!rbac.canManageResidents) return;
@@ -5891,12 +6206,14 @@ export default function App() {
     try {
       const nowIso = new Date().toISOString();
       const resolvedResidentStatus: ResidentStatus = next.residentStatus;
+      const normalizedCustomTariff = normalizeCustomTariffRule(next.customTariff);
       const updatedReg: ResidentRegistryEntry = {
         ...entry,
         fullName: trimmedName,
         houseBlock: trimmedBlock,
         residentStatus: resolvedResidentStatus,
         familyStatus: next.familyStatus,
+        customTariff: normalizedCustomTariff,
         updatedAt: nowIso,
       };
       await upsertSheetRowsByKey(conn, SHEET_TABS.RESIDENT_REGISTRY, [
@@ -5926,6 +6243,7 @@ export default function App() {
             residentStatus: resolvedResidentStatus,
             familyStatus: next.familyStatus,
             familyStatusLog: nextFamLog,
+            customTariff: normalizedCustomTariff,
             updatedAt: nowIso,
           };
           await upsertSheetRowsByKey(conn, SHEET_TABS.USERS, [
@@ -6434,6 +6752,7 @@ export default function App() {
                       onAdminCreateTransactionBatch={handleAdminCreateTransactionBatch}
                       onUpdateAdminSplitGroup={handleUpdateAdminSplitGroup}
                       onAdminTransferAccounts={handleAdminTransferAccounts}
+                      onAdminTransferAccountsBatch={handleAdminTransferAccountsBatch}
                       onAdminSetOpeningBalance={handleAdminSetOpeningBalance}
                       onAdminVerifyTransaction={handleAdminVerifyTransaction}
                       onUpdateTransaction={handleUpdateTransaction}

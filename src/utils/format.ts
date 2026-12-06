@@ -1,6 +1,7 @@
 import type {
   ActivityRecord,
   CoordinatorAccountId,
+  CustomTariffRule,
   FamilyStatus,
   FinancialAccountId,
   FinancialAccountKind,
@@ -27,6 +28,72 @@ export const FAMILY_STATUS_LABELS: Record<FamilyStatus, string> = {
 export function getRequiredTariff(familyStatus?: FamilyStatus): number {
   if (familyStatus === 'non_partisipan') return 0;
   return familyStatus === 'khusus' ? 60000 : 120000;
+}
+
+export function normalizeCustomTariffRule(
+  rule?: CustomTariffRule | null
+): CustomTariffRule | undefined {
+  if (!rule || typeof rule !== 'object') return undefined;
+  const rawAmt = Number(rule.amount);
+  if (!Number.isFinite(rawAmt) || rawAmt < 0) return undefined;
+  const amount = Math.round(rawAmt);
+  const effectiveFrom = typeof rule.effectiveFrom === 'string' ? rule.effectiveFrom.trim() : '';
+  if (!/^\d{4}-\d{2}$/.test(effectiveFrom)) return undefined;
+  const rawTo = typeof rule.effectiveTo === 'string' ? rule.effectiveTo.trim() : '';
+  const effectiveTo = /^\d{4}-\d{2}$/.test(rawTo) && rawTo >= effectiveFrom ? rawTo : undefined;
+  const reason = typeof rule.reason === 'string' ? rule.reason.trim().slice(0, 120) : '';
+  return {
+    amount,
+    effectiveFrom,
+    ...(effectiveTo ? { effectiveTo } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+export function isCustomTariffActiveForMonth(
+  rule: CustomTariffRule | null | undefined,
+  yearMonth: string
+): boolean {
+  const normalized = normalizeCustomTariffRule(rule);
+  if (!normalized) return false;
+  if (!/^\d{4}-\d{2}$/.test(yearMonth)) return false;
+  if (yearMonth < normalized.effectiveFrom) return false;
+  if (normalized.effectiveTo && yearMonth > normalized.effectiveTo) return false;
+  return true;
+}
+
+export function getResidentEffectiveTariffForMonth(
+  resident: Pick<
+    ResidentPublic,
+    'uid' | 'registryId' | 'familyStatus' | 'familyStatusLog' | 'customTariff'
+  >,
+  yearMonth: string,
+  residentTransactions?: KasTransaction[]
+): {
+  familyStatus: FamilyStatus;
+  tariff: number;
+  isCustomTariff: boolean;
+  customTariff?: CustomTariffRule;
+} {
+  const familyStatus = getResidentFamilyStatusForMonth(
+    resident as ResidentPublic,
+    yearMonth,
+    residentTransactions
+  );
+  const normalizedCustom = normalizeCustomTariffRule(resident.customTariff);
+  if (normalizedCustom && isCustomTariffActiveForMonth(normalizedCustom, yearMonth)) {
+    return {
+      familyStatus,
+      tariff: normalizedCustom.amount,
+      isCustomTariff: true,
+      customTariff: normalizedCustom,
+    };
+  }
+  return {
+    familyStatus,
+    tariff: getRequiredTariff(familyStatus),
+    isCustomTariff: false,
+  };
 }
 
 export function isResidentDuesCategory(category: string): boolean {
@@ -110,6 +177,8 @@ export function getResidentMonthDuesSummary(
 ): {
   familyStatus: FamilyStatus;
   tariff: number;
+  isCustomTariff: boolean;
+  customTariffReason?: string;
   verifiedPaid: number;
   paidThisMonth: number;
   carryOverFromPrev: number;
@@ -122,6 +191,8 @@ export function getResidentMonthDuesSummary(
   return {
     familyStatus: ledger.familyStatus,
     tariff: ledger.requiredTariff,
+    isCustomTariff: Boolean(ledger.isCustomTariff),
+    ...(ledger.customTariffReason ? { customTariffReason: ledger.customTariffReason } : {}),
     verifiedPaid: ledger.totalEffective,
     paidThisMonth: ledger.paidThisMonth,
     carryOverFromPrev: ledger.carryOverFromPrev,
@@ -637,6 +708,8 @@ export interface MonthlyDuesLedger {
   billingMonth: string;
   familyStatus: FamilyStatus;
   requiredTariff: number;
+  isCustomTariff?: boolean;
+  customTariffReason?: string;
   carryOverFromPrev: number; // Saldo lebih dari bulan sebelumnya
   paidThisMonth: number;     // Pembayaran terverifikasi di bulan ini
   pendingPaid: number;       // Pembayaran menunggu verifikasi di bulan ini
@@ -771,20 +844,25 @@ export function calculateResidentLedger(
       /^\d{4}-\d{2}$/.test(t.billingMonth || '')
   );
 
-  const targetFamilyStatus = getResidentFamilyStatusForMonth(resident, targetMonth, userTxs);
-  const targetTariff = getRequiredTariff(targetFamilyStatus);
+  const targetEffective = getResidentEffectiveTariffForMonth(resident, targetMonth, userTxs);
+  const targetFamilyStatus = targetEffective.familyStatus;
+  const targetTariff = targetEffective.tariff;
 
   const defaultLedger: MonthlyDuesLedger = {
     billingMonth: targetMonth,
     familyStatus: targetFamilyStatus,
     requiredTariff: targetTariff,
+    isCustomTariff: targetEffective.isCustomTariff,
+    ...(targetEffective.customTariff?.reason
+      ? { customTariffReason: targetEffective.customTariff.reason }
+      : {}),
     carryOverFromPrev: 0,
     paidThisMonth: 0,
     pendingPaid: 0,
     totalEffective: 0,
     shortfall: targetTariff,
     surplus: 0,
-    status: 'belum_bayar',
+    status: targetTariff === 0 ? 'lunas' : 'belum_bayar',
   };
 
   if (!isValidYm) return defaultLedger;
@@ -802,8 +880,9 @@ export function calculateResidentLedger(
   const MAX_MONTHS = 240;
 
   while (cursor <= targetMonth && steps < MAX_MONTHS) {
-    const monthFamilyStatus = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
-    const tariff = getRequiredTariff(monthFamilyStatus);
+    const monthEffective = getResidentEffectiveTariffForMonth(resident, cursor, userTxs);
+    const monthFamilyStatus = monthEffective.familyStatus;
+    const tariff = monthEffective.tariff;
 
     const approvedPaid = userTxs
       .filter(
@@ -836,6 +915,10 @@ export function calculateResidentLedger(
         billingMonth: cursor,
         familyStatus: monthFamilyStatus,
         requiredTariff: tariff,
+        isCustomTariff: monthEffective.isCustomTariff,
+        ...(monthEffective.customTariff?.reason
+          ? { customTariffReason: monthEffective.customTariff.reason }
+          : {}),
         carryOverFromPrev: carryOver,
         paidThisMonth: approvedPaid,
         pendingPaid,
@@ -926,8 +1009,7 @@ export function getResidentPaidMonthsCoverage(
   let partialAtFirstUnpaid = 0;
 
   while (steps < MAX_MONTHS) {
-    const monthFamilyStatus = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
-    const tariff = getRequiredTariff(monthFamilyStatus);
+    const { tariff } = getResidentEffectiveTariffForMonth(resident, cursor, userTxs);
 
     const approvedPaid = userTxs
       .filter(
@@ -939,9 +1021,17 @@ export function getResidentPaidMonthsCoverage(
 
     const totalEffective = runningSurplus + approvedPaid;
 
+    if (tariff === 0 && cursor > safeRef && cursor > latestTxMonth && totalEffective === 0) {
+      break;
+    }
+
     if (totalEffective >= tariff) {
       paidMonths.push(cursor);
       runningSurplus = totalEffective - tariff;
+      if (tariff === 0 && cursor >= safeRef && cursor >= latestTxMonth && runningSurplus === 0) {
+        cursor = advanceYearMonth(cursor);
+        break;
+      }
     } else {
       if (cursor >= safeRef && firstUnpaidFromRef === null) {
         firstUnpaidFromRef = cursor;
@@ -1040,8 +1130,7 @@ export function calculatePeriodDuesTarget(
   let cursor = safeStart;
 
   for (let i = 0; i < safePeriod; i++) {
-    const fam = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
-    const tariff = getRequiredTariff(fam);
+    const { tariff } = getResidentEffectiveTariffForMonth(resident, cursor, userTxs);
     fullRateTotal += tariff;
 
     const approvedInMonth = userTxs
@@ -1105,8 +1194,7 @@ export function previewPaymentPeriodCoverage(
   let shortfallInStartMonth = 0;
 
   for (let i = 0; i < 60; i++) {
-    const fam = getResidentFamilyStatusForMonth(resident, cursor, userTxs);
-    const tariff = getRequiredTariff(fam);
+    const { tariff } = getResidentEffectiveTariffForMonth(resident, cursor, userTxs);
     const approvedInMonth = userTxs
       .filter(
         (t) =>
@@ -1116,6 +1204,16 @@ export function previewPaymentPeriodCoverage(
       .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
     const available = carry + approvedInMonth;
+    if (tariff <= 0) {
+      if (i === 0) {
+        coveredCount = 1;
+        endMonth = cursor;
+        remainderForNextMonth = available;
+      } else {
+        remainderForNextMonth = available;
+      }
+      break;
+    }
     if (available >= tariff) {
       coveredCount++;
       endMonth = cursor;
@@ -1790,6 +1888,90 @@ export function getAccountMethodBalanceBreakdown(
     tunaiBalance,
     transferBalance,
   };
+}
+
+export interface AccountRunningMethodBalance {
+  accountId: TransferAccountId;
+  tunaiAfter: number;
+  transferAfter: number;
+  totalAfter: number;
+  tunaiDelta: number;
+  transferDelta: number;
+  totalDelta: number;
+}
+
+export function computeAccountRunningMethodBalances(
+  transactions: KasTransaction[],
+  accountId: TransferAccountId,
+  options?: {
+    accountsOverride?: FinancialAccountRecord[];
+    activitiesOverride?: ActivityRecord[];
+  }
+): Map<string, AccountRunningMethodBalance> {
+  if (options?.accountsOverride || options?.activitiesOverride) {
+    syncDynamicAccountsRegistry(options.accountsOverride, options.activitiesOverride);
+  }
+  const normalizedTarget = normalizeTransferAccount(accountId);
+  const result = new Map<string, AccountRunningMethodBalance>();
+
+  let runningTunai = 0;
+  let runningTransfer = 0;
+
+  // `transactions` is ordered newest-first; walk oldest-to-newest so each row matches visual ledger order.
+  for (let i = transactions.length - 1; i >= 0; i -= 1) {
+    const tx = transactions[i];
+    if (tx.status !== 'approved' && tx.status !== 'kurang_bayar') continue;
+
+    let affected = false;
+    let tunaiDelta = 0;
+    let transferDelta = 0;
+
+    const singleTransfer = getSingleTransferDetails(tx);
+    if (singleTransfer) {
+      if (singleTransfer.fromAccount === normalizedTarget) {
+        affected = true;
+        if (singleTransfer.fromChannel === 'transfer') {
+          transferDelta += singleTransfer.fromDelta;
+        } else {
+          tunaiDelta += singleTransfer.fromDelta;
+        }
+      }
+      if (singleTransfer.toAccount === normalizedTarget) {
+        affected = true;
+        if (singleTransfer.toChannel === 'transfer') {
+          transferDelta += singleTransfer.toDelta;
+        } else {
+          tunaiDelta += singleTransfer.toDelta;
+        }
+      }
+    } else if (normalizeTransferAccount(tx.paymentMethod) === normalizedTarget) {
+      affected = true;
+      const amt = Math.max(0, Number(tx.amount) || 0);
+      const delta = getAccountBalanceDelta(normalizedTarget, tx.type, amt);
+      if (getTransactionPaymentChannel(tx) === 'transfer') {
+        transferDelta += delta;
+      } else {
+        tunaiDelta += delta;
+      }
+    }
+
+    if (!affected) continue;
+
+    runningTunai += tunaiDelta;
+    runningTransfer += transferDelta;
+
+    result.set(tx.id, {
+      accountId: normalizedTarget,
+      tunaiAfter: runningTunai,
+      transferAfter: runningTransfer,
+      totalAfter: runningTunai + runningTransfer,
+      tunaiDelta,
+      transferDelta,
+      totalDelta: tunaiDelta + transferDelta,
+    });
+  }
+
+  return result;
 }
 
 export interface SourceBalanceCheckResult {

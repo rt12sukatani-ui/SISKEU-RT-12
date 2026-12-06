@@ -1506,8 +1506,20 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
                           {res.displayName}
                         </p>
                         <p className="text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                          {res.houseBlock} · {FAMILY_STATUS_LABELS[summary.familyStatus]} · Tarif{' '}
-                          <span className="font-mono-num">{formatRupiah(summary.tariff)}</span>
+                          {res.houseBlock} · {FAMILY_STATUS_LABELS[summary.familyStatus]} ·{' '}
+                          {summary.isCustomTariff ? (
+                            <span
+                              title={summary.customTariffReason || 'Tarif Iuran Khusus (Pengecualian)'}
+                              className="text-violet-700 dark:text-violet-300 font-semibold"
+                            >
+                              Tarif Pengecualian{' '}
+                              <span className="font-mono-num">{formatRupiah(summary.tariff)}</span>
+                            </span>
+                          ) : (
+                            <>
+                              Tarif <span className="font-mono-num">{formatRupiah(summary.tariff)}</span>
+                            </>
+                          )}
                           {summary.carryOverFromPrev > 0 && (
                             <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
                               {' '}· Saldo lalu {formatRupiah(summary.carryOverFromPrev)}

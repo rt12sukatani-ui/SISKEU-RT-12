@@ -4,6 +4,7 @@ import type {
   Announcement,
   AnnouncementCategory,
   BannerSlide,
+  CustomTariffRule,
   EmergencyAlert,
   EmergencyStatus,
   EmergencyType,
@@ -133,6 +134,7 @@ export const SHEET_HEADERS: Record<SheetTabName, string[]> = {
     'dibuat_pada',
     'diperbarui_pada',
     'status_verifikasi',
+    'tarif_khusus',
   ],
   akun_pengguna: [
     'username',
@@ -160,6 +162,7 @@ export const SHEET_HEADERS: Record<SheetTabName, string[]> = {
     'dibuat_pada',
     'diperbarui_pada',
     'status_verifikasi',
+    'tarif_khusus',
   ],
   pengurus_admin: [
     'uid',
@@ -658,6 +661,8 @@ function parseTransactionCommunityMeta(raw: string): {
   transferToAccount?: TransferAccountId;
   transferFromChannel?: 'tunai' | 'transfer';
   transferToChannel?: 'tunai' | 'transfer';
+  transferSourceTxId?: string;
+  transferSourceTxIds?: string[];
 } {
   const trimmed = (raw || '').trim();
   if (!trimmed) return { communityId: 'warga_rt' };
@@ -670,6 +675,8 @@ function parseTransactionCommunityMeta(raw: string): {
   let transferToAccount: TransferAccountId | undefined;
   let transferFromChannel: 'tunai' | 'transfer' | undefined;
   let transferToChannel: 'tunai' | 'transfer' | undefined;
+  let transferSourceTxId: string | undefined;
+  let transferSourceTxIds: string[] | undefined;
 
   for (let i = 1; i < parts.length; i++) {
     const part = parts[i];
@@ -696,6 +703,20 @@ function parseTransactionCommunityMeta(raw: string): {
     } else if (part.startsWith('tc=')) {
       const val = part.slice(3).trim();
       if (val === 'tunai' || val === 'transfer') transferToChannel = val;
+    } else if (part.startsWith('src=')) {
+      const ids = Array.from(
+        new Set(
+          part
+            .slice(4)
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)
+        )
+      );
+      if (ids.length > 0) {
+        transferSourceTxIds = ids;
+        transferSourceTxId = ids[0];
+      }
     }
   }
 
@@ -708,6 +729,8 @@ function parseTransactionCommunityMeta(raw: string): {
     transferToAccount,
     transferFromChannel,
     transferToChannel,
+    transferSourceTxId,
+    transferSourceTxIds,
   };
 }
 
@@ -734,6 +757,21 @@ function encodeTransactionCommunityMeta(tx: KasTransaction): string {
   }
   if (tx.transferToChannel === 'tunai' || tx.transferToChannel === 'transfer') {
     tokens.push(`tc=${tx.transferToChannel}`);
+  }
+  const sourceIds = Array.from(
+    new Set(
+      (tx.transferSourceTxIds && tx.transferSourceTxIds.length > 0
+        ? tx.transferSourceTxIds
+        : tx.transferSourceTxId
+        ? [tx.transferSourceTxId]
+        : []
+      )
+        .map((id) => id.trim().replace(/[|,]/g, ''))
+        .filter(Boolean)
+    )
+  );
+  if (sourceIds.length > 0) {
+    tokens.push(`src=${sourceIds.join(',')}`);
   }
   return tokens.join('|');
 }
@@ -771,6 +809,53 @@ function serializeVerificationStatus(s?: VerificationStatus): string {
   if (s === 'pending') return 'menunggu';
   if (s === 'rejected') return 'ditolak';
   return 'terverifikasi';
+}
+
+function parseCustomTariffJson(raw: string): CustomTariffRule | undefined {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed) as Partial<CustomTariffRule> | null;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    const amount = Math.round(Number(parsed.amount));
+    if (!Number.isFinite(amount) || amount < 0) return undefined;
+    const effectiveFrom =
+      typeof parsed.effectiveFrom === 'string' ? parsed.effectiveFrom.trim() : '';
+    if (!/^\d{4}-\d{2}$/.test(effectiveFrom)) return undefined;
+    const rawTo = typeof parsed.effectiveTo === 'string' ? parsed.effectiveTo.trim() : '';
+    const effectiveTo =
+      /^\d{4}-\d{2}$/.test(rawTo) && rawTo >= effectiveFrom ? rawTo : undefined;
+    const reason =
+      typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 120) : '';
+    return {
+      amount,
+      effectiveFrom,
+      ...(effectiveTo ? { effectiveTo } : {}),
+      ...(reason ? { reason } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function serializeCustomTariffJson(rule?: CustomTariffRule | null): string {
+  if (!rule || typeof rule !== 'object') return '';
+  const amount = Math.round(Number(rule.amount));
+  if (!Number.isFinite(amount) || amount < 0) return '';
+  const effectiveFrom =
+    typeof rule.effectiveFrom === 'string' ? rule.effectiveFrom.trim() : '';
+  if (!/^\d{4}-\d{2}$/.test(effectiveFrom)) return '';
+  const rawTo = typeof rule.effectiveTo === 'string' ? rule.effectiveTo.trim() : '';
+  const effectiveTo =
+    /^\d{4}-\d{2}$/.test(rawTo) && rawTo >= effectiveFrom ? rawTo : undefined;
+  const reason =
+    typeof rule.reason === 'string' ? rule.reason.trim().slice(0, 120) : '';
+  return JSON.stringify({
+    amount,
+    effectiveFrom,
+    ...(effectiveTo ? { effectiveTo } : {}),
+    ...(reason ? { reason } : {}),
+  });
 }
 
 async function googleFetch<T>(
@@ -1300,7 +1385,10 @@ export async function connectAndEnsureSchema(
   };
 }
 
-function rowsToObjects(values?: string[][]): Record<string, string>[] {
+function rowsToObjects(
+  values?: string[][],
+  canonicalHeaders?: string[]
+): Record<string, string>[] {
   if (!values || values.length < 2) return [];
   const headers = values[0].map((h) => h.trim());
   const out: Record<string, string>[] = [];
@@ -1308,9 +1396,11 @@ function rowsToObjects(values?: string[][]): Record<string, string>[] {
     const row = values[r];
     if (!row || row.every((cell) => !cell || !cell.trim())) continue;
     const obj: Record<string, string> = {};
-    for (let c = 0; c < headers.length; c++) {
-      if (!headers[c]) continue;
-      obj[headers[c]] = row[c] ?? '';
+    const colCount = Math.max(headers.length, row.length, canonicalHeaders?.length || 0);
+    for (let c = 0; c < colCount; c++) {
+      const headerName = headers[c] || canonicalHeaders?.[c] || '';
+      if (!headerName) continue;
+      obj[headerName] = row[c] ?? '';
     }
     out.push(obj);
   }
@@ -1393,6 +1483,7 @@ function parseTablesToSnapshot(
       const permsRaw = pick(r, 'daftar_kewenangan', 'permissionsJson');
       const famRaw = pick(r, 'status_keluarga', 'familyStatus');
       const verRaw = pick(r, 'status_verifikasi', 'verificationStatus');
+      const customTariff = parseCustomTariffJson(pick(r, 'tarif_khusus', 'customTariffJson'));
       const parseFamilyStatus = (raw: string): FamilyStatus => {
         const norm = raw.trim().toLowerCase();
         if (norm === 'khusus') return 'khusus';
@@ -1413,6 +1504,7 @@ function parseTablesToSnapshot(
         residentStatus: (pick(r, 'status_hunian', 'residentStatus') ||
           'tetap') as ResidentStatus,
         familyStatus: parseFamilyStatus(famRaw),
+        ...(customTariff ? { customTariff } : {}),
         verificationStatus: parseVerificationStatus(verRaw),
         claimedUid: pick(r, 'uid_terklaim', 'claimedUid'),
         claimedUsername: pick(r, 'username_terklaim', 'claimedUsername'),
@@ -1451,6 +1543,7 @@ function parseTablesToSnapshot(
       const famLogRaw = pick(r, 'riwayat_status_keluarga', 'familyStatusLogJson');
       const lastPaid = pick(r, 'bulan_bayar_terakhir', 'lastPaidMonth');
       const verRaw = pick(r, 'status_verifikasi', 'verificationStatus');
+      const customTariff = parseCustomTariffJson(pick(r, 'tarif_khusus', 'customTariffJson'));
       return {
         uid,
         ...(username ? { username } : {}),
@@ -1475,6 +1568,7 @@ function parseTablesToSnapshot(
           return 'umum' as FamilyStatus;
         })(),
         familyStatusLog: safeJsonParse<string[]>(famLogRaw, []),
+        ...(customTariff ? { customTariff } : {}),
         ...(lastPaid ? { lastPaidMonth: lastPaid } : {}),
         verificationStatus: parseVerificationStatus(verRaw),
         elderlyMode: parseBoolId(pick(r, 'mode_lansia', 'elderlyMode')),
@@ -1774,7 +1868,7 @@ export async function fetchWebAppSnapshotAndInfo(
 
   const byTab = new Map<SheetTabName, Record<string, string>[]>();
   allTabs.forEach((tab) => {
-    byTab.set(tab, rowsToObjects(res.tables?.[tab]));
+    byTab.set(tab, rowsToObjects(res.tables?.[tab], SHEET_HEADERS[tab]));
   });
 
   const spreadsheetId = res.spreadsheetId || getSavedSpreadsheetId() || 'apps_script_db';
@@ -1791,11 +1885,33 @@ export async function fetchWebAppSnapshotAndInfo(
 
   let snapshot = parseTablesToSnapshot(byTab);
 
+  // Otomatis lengkapi header kolom baru (mis. tarif_khusus) jika Spreadsheet lama belum memilikinya di baris 1
+  const needsHeaderUpgrade = allTabs.some((tab) => {
+    const headerRow = res.tables?.[tab]?.[0] || [];
+    const targetHeaders = SHEET_HEADERS[tab];
+    return (
+      headerRow.length < targetHeaders.length ||
+      targetHeaders.some((_h, i) => !(headerRow[i] || '').trim())
+    );
+  });
+
+  let schemaEnsured = false;
+  if (needsHeaderUpgrade) {
+    try {
+      await connectWebAppAndEnsureSchema(webAppUrl, defaultSettings, {
+        forceSchema: true,
+      });
+      schemaEnsured = true;
+    } catch {
+      // Tetap lanjutkan; rowsToObjects sudah memiliki fallback header kanonik
+    }
+  }
+
   // Otomatis buat tab kategori_transaksi & isi kategori bawaan untuk Spreadsheet lama yang belum memilikinya
   const categoryTableRows = res.tables?.[SHEET_TABS.CATEGORIES] || [];
   if (categoryTableRows.length <= 1 || snapshot.categories.length === 0) {
     try {
-      if (categoryTableRows.length === 0) {
+      if (categoryTableRows.length === 0 && !schemaEnsured) {
         await connectWebAppAndEnsureSchema(webAppUrl, defaultSettings, {
           forceSchema: true,
         });
@@ -1848,7 +1964,7 @@ export async function fetchAllSheetTables(
         tabs: allTabs,
       });
       allTabs.forEach((tab) => {
-        byTab.set(tab, rowsToObjects(res.tables?.[tab]));
+        byTab.set(tab, rowsToObjects(res.tables?.[tab], SHEET_HEADERS[tab]));
       });
     } else {
       if (!conn.accessToken) {
@@ -1868,7 +1984,7 @@ export async function fetchAllSheetTables(
       );
 
       allTabs.forEach((tab, idx) => {
-        byTab.set(tab, rowsToObjects(res.valueRanges?.[idx]?.values));
+        byTab.set(tab, rowsToObjects(res.valueRanges?.[idx]?.values, SHEET_HEADERS[tab]));
       });
     }
 
@@ -1968,6 +2084,7 @@ export function registryEntryToRow(e: ResidentRegistryEntry): string[] {
     typeof e.createdAt === 'string' && e.createdAt ? e.createdAt : nowIso,
     typeof e.updatedAt === 'string' && e.updatedAt ? e.updatedAt : nowIso,
     serializeVerificationStatus(e.verificationStatus),
+    serializeCustomTariffJson(e.customTariff),
   ];
 }
 
@@ -2003,6 +2120,7 @@ export function userProfileToRow(u: ResidentPublic): string[] {
     typeof u.createdAt === 'string' && u.createdAt ? u.createdAt : nowIso,
     typeof u.updatedAt === 'string' && u.updatedAt ? u.updatedAt : nowIso,
     serializeVerificationStatus(u.verificationStatus),
+    serializeCustomTariffJson(u.customTariff),
   ];
 }
 

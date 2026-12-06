@@ -634,7 +634,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </>
                     ) : (
                       <>
-                        Terverifikasi {formatRupiah(myDuesSummary.verifiedPaid)} dari tarif{' '}
+                        Terverifikasi {formatRupiah(myDuesSummary.verifiedPaid)} dari{' '}
+                        {myDuesSummary.isCustomTariff ? 'tarif pengecualian ' : 'tarif '}
                         {formatRupiah(myDuesSummary.tariff)}
                         {myDuesSummary.carryOverFromPrev > 0
                           ? ` (termasuk saldo bulan lalu ${formatRupiah(myDuesSummary.carryOverFromPrev)})`
@@ -656,7 +657,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     Status Pembayaran: Kurang Bayar
                   </p>
                   <p className="text-[11px] sm:text-xs text-amber-800 dark:text-amber-300 mt-0.5 sm:mt-1 leading-snug sm:leading-relaxed">
-                    Tarif {formatRupiah(myDuesSummary.tariff)}
+                    {myDuesSummary.isCustomTariff ? 'Tarif Pengecualian ' : 'Tarif '}
+                    {formatRupiah(myDuesSummary.tariff)}
                     {myDuesSummary.carryOverFromPrev > 0
                       ? ` (terpotong saldo bulan lalu ${formatRupiah(myDuesSummary.carryOverFromPrev)})`
                       : ''}
@@ -684,13 +686,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ) : (
               <div className="mt-2.5 sm:mt-4 rounded-xl sm:rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 p-2.5 sm:p-4 space-y-1 sm:space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
-                    Tagihan Bulan Ini
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                      Tagihan Bulan Ini
+                    </p>
+                    {myDuesSummary.isCustomTariff && (
+                      <span
+                        title={myDuesSummary.customTariffReason || 'Tarif Iuran Khusus (Pengecualian)'}
+                        className="inline-flex items-center px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-950/70 text-violet-700 dark:text-violet-300 text-[10px] font-bold leading-none"
+                      >
+                        Tarif Pengecualian
+                      </span>
+                    )}
+                  </div>
                   <span className="font-mono-num text-sm sm:text-base font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums leading-tight">
                     {formatRupiah(myDuesSummary.tariff)}
                   </span>
                 </div>
+                {myDuesSummary.isCustomTariff && myDuesSummary.customTariffReason && (
+                  <p className="text-[11px] text-violet-700 dark:text-violet-300 leading-snug">
+                    Keterangan: {myDuesSummary.customTariffReason}
+                  </p>
+                )}
                 <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 leading-snug sm:leading-relaxed">
                   Jatuh tempo setiap tanggal {rtSettings.dueDayOfMonth} 
                   <br />
