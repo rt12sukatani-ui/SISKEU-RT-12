@@ -1282,13 +1282,13 @@ export const DEFAULT_FINANCIAL_ACCOUNT_RECORDS: FinancialAccountRecord[] = [
   },
   {
     id: 'pinjaman',
-    label: 'Pinjaman',
+    label: 'Piutang RT',
     kind: 'receivable',
     isSystemDefault: true,
   },
   {
     id: 'pihak_ketiga_lainnya',
-    label: 'Pihak ke 3 lainnya',
+    label: 'Hutang / Talangan',
     kind: 'liability',
     isSystemDefault: true,
   },
@@ -1359,6 +1359,7 @@ export function buildFinancialAccountMetaFromRecord(
     };
   }
   if (record.id === 'pinjaman' || record.kind === 'receivable') {
+    const isDefaultReceivable = record.id === 'pinjaman';
     return {
       id: record.id,
       label,
@@ -1366,14 +1367,14 @@ export function buildFinancialAccountMetaFromRecord(
       kind: 'receivable',
       kindBadge: 'Aset Piutang',
       description: 'Pinjaman dana RT ke pihak ke-3 (tercatat sebagai aset piutang RT)',
-      incomeLabel: 'Pengembalian',
-      expenseLabel: 'Disalurkan',
-      balanceLabel: `Saldo ${label} (Aset RT)`,
+      incomeLabel: 'Sudah Kembali',
+      expenseLabel: 'Dipinjamkan',
+      balanceLabel: isDefaultReceivable ? 'Sisa Piutang RT' : `Sisa ${label}`,
       incomeHint: `Mencatat cicilan atau pelunasan ${label} masuk (mengurangi sisa piutang ${label}).`,
       expenseHint: `Mencatat pemberian ${label} ke pihak ke-3 (menambah saldo aset piutang ${label}).`,
       titlePlaceholderIncome: `Pengembalian / pelunasan ${label}`,
       titlePlaceholderExpense: `Pemberian ${label} ke pihak ke-3`,
-      isSystemDefault: record.isSystemDefault || record.id === 'pinjaman',
+      isSystemDefault: record.isSystemDefault || isDefaultReceivable,
     };
   }
   if (record.id === 'pihak_ketiga_lainnya' || record.kind === 'liability') {
@@ -1385,23 +1386,23 @@ export function buildFinancialAccountMetaFromRecord(
       kind: 'liability',
       kindBadge: 'Hutang / Kewajiban',
       description: isThirdPartyDebt
-        ? 'Dana hutang / talangan dari pihak ke-3 lainnya saat saldo kas RT tidak mencukupi'
-        : `Dana kewajiban & pembayaran cicilan ${label}`,
+        ? 'Pengeluaran RT yang ditalangi pihak ke-3 tanpa masuk kas Keu. RT'
+        : `Pengeluaran talangan & pelunasan kewajiban ${label}`,
       incomeLabel: isThirdPartyDebt ? 'Hutang Masuk' : 'Masuk',
-      expenseLabel: isThirdPartyDebt ? 'Pelunasan' : 'Bayar',
-      balanceLabel: isThirdPartyDebt ? 'Sisa Hutang' : `Sisa ${label}`,
+      expenseLabel: isThirdPartyDebt ? 'Sudah Dibayar' : 'Bayar',
+      balanceLabel: isThirdPartyDebt ? 'Sisa Hutang RT' : `Sisa ${label}`,
       incomeHint: isThirdPartyDebt
-        ? `Pindah buku dari ${label} ke Kas RT menambah sisa hutang (kewajiban RT).`
-        : `Penerimaan menambah saldo kewajiban ${label}.`,
+        ? `Setiap pengeluaran ditalangi pihak ke-3 atau saldo awal menambah Hutang Masuk (Sisa Hutang RT).`
+        : `Pengeluaran talangan atau saldo awal menambah kewajiban ${label}.`,
       expenseHint: isThirdPartyDebt
-        ? `Pembayaran / pindah buku ke ${label} mengurangi sisa hutang RT.`
-        : `Pengeluaran mengurangi saldo kewajiban ${label}.`,
+        ? `Pengeluaran langsung ditalangi pihak ke-3 tanpa masuk kas Keu. RT — masuk laporan pengeluaran dan menambah Sisa Hutang RT.`
+        : `Pengeluaran langsung ditalangi ${label} menambah kewajiban ${label} tanpa memotong kas Keu. RT.`,
       titlePlaceholderIncome: isThirdPartyDebt
-        ? `Hutang / talangan dari ${label}`
+        ? `Hutang / talangan dari pihak ke-3`
         : `Penerimaan dana ${label}`,
       titlePlaceholderExpense: isThirdPartyDebt
-        ? `Pelunasan hutang ke ${label}`
-        : `Pembayaran ${label}`,
+        ? `Contoh: Perbaikan fasilitas / belanja RT ditalangi pihak ke-3`
+        : `Pengeluaran ditalangi ${label}`,
       isSystemDefault: record.isSystemDefault || isThirdPartyDebt,
     };
   }
@@ -1493,9 +1494,15 @@ export function normalizeFinancialAccountRecords(
         cleanId === 'pihak_ketiga_lainnya'
       ) {
         const def = byId.get(cleanId)!;
+        const rawLabel = rec.label?.trim() || '';
+        const rawLower = rawLabel.toLowerCase();
+        const isLegacyDefaultLabel =
+          (cleanId === 'pinjaman' && rawLower === 'pinjaman') ||
+          (cleanId === 'pihak_ketiga_lainnya' &&
+            (rawLower === 'pihak ke 3 lainnya' || rawLower === 'pihak ke-3 lainnya'));
         byId.set(cleanId, {
           ...def,
-          label: rec.label?.trim() || def.label,
+          label: !rawLabel || isLegacyDefaultLabel ? def.label : rawLabel,
           isSystemDefault: true,
         });
         continue;
@@ -1871,7 +1878,10 @@ export function getAccountMethodBalanceBreakdown(
 
     if (normalizeTransferAccount(tx.paymentMethod) !== normalizedTarget) continue;
     const amt = Math.max(0, Number(tx.amount) || 0);
-    const delta = getAccountBalanceDelta(normalizedTarget, tx.type, amt);
+    const delta = getAccountBalanceDelta(normalizedTarget, tx.type, amt, {
+      category: tx.category,
+      isOpeningBalance: isOpeningBalanceTransaction(tx),
+    });
     totalBalance += delta;
     if (getTransactionPaymentChannel(tx) === 'transfer') {
       transferBalance += delta;
@@ -1947,7 +1957,10 @@ export function computeAccountRunningMethodBalances(
     } else if (normalizeTransferAccount(tx.paymentMethod) === normalizedTarget) {
       affected = true;
       const amt = Math.max(0, Number(tx.amount) || 0);
-      const delta = getAccountBalanceDelta(normalizedTarget, tx.type, amt);
+      const delta = getAccountBalanceDelta(normalizedTarget, tx.type, amt, {
+        category: tx.category,
+        isOpeningBalance: isOpeningBalanceTransaction(tx),
+      });
       if (getTransactionPaymentChannel(tx) === 'transfer') {
         transferDelta += delta;
       } else {
@@ -2112,6 +2125,67 @@ export function validateSourceAccountBalance(params: {
   };
 }
 
+export function validateTransferDestinationBalance(params: {
+  transactions: KasTransaction[];
+  destinationAccountId: TransferAccountId;
+  amount: number;
+  excludeTxIds?: string[];
+  accountsOverride?: FinancialAccountRecord[];
+  activitiesOverride?: ActivityRecord[];
+}): {
+  valid: boolean;
+  enforced: boolean;
+  availableBalance: number;
+  requiredAmount: number;
+  excessAmount: number;
+  errorMessage: string | null;
+} {
+  const requiredAmount = Math.max(0, Math.round(Number(params.amount) || 0));
+  const breakdown = getAccountMethodBalanceBreakdown(
+    params.transactions,
+    params.destinationAccountId,
+    {
+      excludeTxIds: params.excludeTxIds,
+      accountsOverride: params.accountsOverride,
+      activitiesOverride: params.activitiesOverride,
+    }
+  );
+  const enforced = breakdown.accountKind === 'liability' || breakdown.accountKind === 'credit';
+  if (!enforced || requiredAmount <= 0) {
+    return {
+      valid: true,
+      enforced,
+      availableBalance: breakdown.totalBalance,
+      requiredAmount,
+      excessAmount: 0,
+      errorMessage: null,
+    };
+  }
+  const availableBalance = Math.max(0, breakdown.totalBalance);
+  if (requiredAmount > availableBalance) {
+    const excessAmount = requiredAmount - availableBalance;
+    return {
+      valid: false,
+      enforced: true,
+      availableBalance,
+      requiredAmount,
+      excessAmount,
+      errorMessage:
+        availableBalance <= 0
+          ? `Tidak ada Sisa Hutang pada akun ${breakdown.accountLabel} yang perlu dilunasi.`
+          : `Nominal pelunasan (${formatRupiah(requiredAmount)}) melebihi Sisa Hutang ${breakdown.accountLabel} (${formatRupiah(availableBalance)}).`,
+    };
+  }
+  return {
+    valid: true,
+    enforced: true,
+    availableBalance,
+    requiredAmount,
+    excessAmount: 0,
+    errorMessage: null,
+  };
+}
+
 export function getDefaultCategoryForAccount(
   account: TransferAccountId,
   type: 'income' | 'expense'
@@ -2129,7 +2203,7 @@ export function getDefaultCategoryForAccount(
     return type === 'income' ? 'pengembalian_pinjaman_terima' : 'biaya_operasional';
   }
   if (meta.kind === 'liability') {
-    return type === 'income' ? 'pendapatan_lainnya' : 'bayar_hutang';
+    return type === 'income' ? 'pendapatan_lainnya' : 'biaya_operasional';
   }
   if (meta.kind === 'credit') {
     return type === 'income' ? 'pendapatan_lainnya' : 'biaya_operasional';
@@ -2222,7 +2296,8 @@ export function computeFinancialAccountSummaries(
     legType: 'income' | 'expense',
     amt: number,
     isOpening: boolean,
-    incrementCount: boolean
+    incrementCount: boolean,
+    category?: string | null
   ) => {
     const coordId = normalizeCoordinatorAccountId(rawAccount);
     if (coordId && coordinatorTotals[coordId]) {
@@ -2242,13 +2317,22 @@ export function computeFinancialAccountSummaries(
       totals[accId] = { income: 0, expense: 0, openingBalance: 0, txCount: 0 };
     }
     if (incrementCount) totals[accId].txCount += 1;
-    if (legType === 'income') {
+    const accMeta = getFinancialAccountMeta(accId);
+    const isDirectLiabilityExpense =
+      accMeta.kind === 'liability' &&
+      legType === 'expense' &&
+      !isOpening &&
+      !isInternalTransferCategory(category);
+    if (legType === 'income' || isDirectLiabilityExpense) {
       totals[accId].income += amt;
     } else {
       totals[accId].expense += amt;
     }
     if (isOpening) {
-      totals[accId].openingBalance += getAccountBalanceDelta(accId, legType, amt);
+      totals[accId].openingBalance += getAccountBalanceDelta(accId, legType, amt, {
+        category,
+        isOpeningBalance: true,
+      });
     }
   };
 
@@ -2257,17 +2341,32 @@ export function computeFinancialAccountSummaries(
     const amt = Math.max(0, Number(tx.amount) || 0);
     const singleTransfer = getSingleTransferDetails(tx);
     if (singleTransfer) {
-      applyAccountLeg(singleTransfer.fromAccount, singleTransfer.fromType, amt, false, true);
+      applyAccountLeg(
+        singleTransfer.fromAccount,
+        singleTransfer.fromType,
+        amt,
+        false,
+        true,
+        singleTransfer.fromType === 'income' ? 'pindah_buku_masuk' : 'pindah_buku_keluar'
+      );
       applyAccountLeg(
         singleTransfer.toAccount,
         singleTransfer.toType,
         amt,
         false,
-        singleTransfer.toAccount !== singleTransfer.fromAccount
+        singleTransfer.toAccount !== singleTransfer.fromAccount,
+        singleTransfer.toType === 'income' ? 'pindah_buku_masuk' : 'pindah_buku_keluar'
       );
       continue;
     }
-    applyAccountLeg(tx.paymentMethod, tx.type, amt, isOpeningBalanceTransaction(tx), true);
+    applyAccountLeg(
+      tx.paymentMethod,
+      tx.type,
+      amt,
+      isOpeningBalanceTransaction(tx),
+      true,
+      tx.category
+    );
   }
 
   const accounts: FinancialAccountSummary[] = coreMetas.map((meta) => {
@@ -2373,12 +2472,28 @@ export function isInternalTransferCategory(category?: string | null): boolean {
 export function getAccountBalanceDelta(
   account: TransferAccountId,
   txType: 'income' | 'expense',
-  amount: number
+  amount: number,
+  options?: {
+    category?: string | null;
+    isOpeningBalance?: boolean;
+  }
 ): number {
   const amt = Math.max(0, Number(amount) || 0);
   const meta = getTransferAccountMeta(account);
   if (meta.kind === 'receivable' || meta.kind === 'credit') {
     return txType === 'expense' ? amt : -amt;
+  }
+  if (meta.kind === 'liability') {
+    const isDirectNonTransferExpense =
+      txType === 'expense' &&
+      options !== undefined &&
+      !options.isOpeningBalance &&
+      !isOpeningBalanceCategory(options.category) &&
+      !isInternalTransferCategory(options.category);
+    if (isDirectNonTransferExpense) {
+      return amt;
+    }
+    return txType === 'income' ? amt : -amt;
   }
   return txType === 'income' ? amt : -amt;
 }
@@ -2429,8 +2544,14 @@ export function getTransferLegSpecs(
   const toCategory: TransactionCategory =
     toType === 'income' ? 'pindah_buku_masuk' : 'pindah_buku_keluar';
 
-  const fromDelta = getAccountBalanceDelta(fromAccount, fromType, amount);
-  const toDelta = getAccountBalanceDelta(toAccount, toType, amount);
+  const fromDelta = getAccountBalanceDelta(fromAccount, fromType, amount, {
+    category: fromCategory,
+    isOpeningBalance: false,
+  });
+  const toDelta = getAccountBalanceDelta(toAccount, toType, amount, {
+    category: toCategory,
+    isOpeningBalance: false,
+  });
   const defaultTitle =
     toMeta.kind === 'receivable'
       ? `Pemberian Pinjaman: ${fromShortLabel} → ${toShortLabel}`

@@ -167,6 +167,7 @@ import {
   syncCategoryLabelRegistry,
   syncDynamicAccountsRegistry,
   validateSourceAccountBalance,
+  validateTransferDestinationBalance,
 } from './utils/format';
 import {
   ALL_RBAC_PERMISSIONS,
@@ -3314,6 +3315,18 @@ export default function App() {
         transferBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi untuk pindah buku.'
       );
     }
+    const destDebtCheck = validateTransferDestinationBalance({
+      transactions,
+      destinationAccountId: data.toAccount,
+      amount: data.amount,
+      accountsOverride: financialAccounts,
+      activitiesOverride: activities,
+    });
+    if (!destDebtCheck.valid) {
+      throw new Error(
+        destDebtCheck.errorMessage || 'Nominal pelunasan melebihi sisa hutang pada akun tujuan.'
+      );
+    }
     const fromLabel =
       data.fromAccount === 'keu_rt'
         ? fromChannel === 'transfer'
@@ -3503,6 +3516,30 @@ export default function App() {
         throw new Error(
           balanceCheck.errorMessage ||
             'Saldo akun sumber tidak mencukupi untuk total transaksi pindah buku.'
+        );
+      }
+    }
+    const cumulativeInflowByDestDebt = new Map<TransferAccountId, number>();
+    for (const item of items) {
+      const destMeta = getTransferAccountMeta(item.toAccount);
+      if (destMeta.kind === 'liability' || destMeta.kind === 'credit') {
+        cumulativeInflowByDestDebt.set(
+          item.toAccount,
+          (cumulativeInflowByDestDebt.get(item.toAccount) || 0) + item.amount
+        );
+      }
+    }
+    for (const [destId, totalPay] of cumulativeInflowByDestDebt.entries()) {
+      const destDebtCheck = validateTransferDestinationBalance({
+        transactions,
+        destinationAccountId: destId,
+        amount: totalPay,
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!destDebtCheck.valid) {
+        throw new Error(
+          destDebtCheck.errorMessage || 'Nominal pelunasan melebihi sisa hutang pada akun tujuan.'
         );
       }
     }
@@ -4260,6 +4297,19 @@ export default function App() {
       if (!editBalanceCheck.sufficient) {
         throw new Error(editBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi.');
       }
+      const editDestDebtCheck = validateTransferDestinationBalance({
+        transactions,
+        destinationAccountId: editSingleTransfer.toAccount,
+        amount: updatedTx.amount,
+        excludeTxIds: [tx.id],
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!editDestDebtCheck.valid) {
+        throw new Error(
+          editDestDebtCheck.errorMessage || 'Nominal pelunasan melebihi sisa hutang pada akun tujuan.'
+        );
+      }
     } else if (
       updatedTx.type === 'expense' &&
       (updatedTx.status === 'approved' || updatedTx.status === 'kurang_bayar')
@@ -4687,6 +4737,19 @@ export default function App() {
       });
       if (!resubmitBalanceCheck.sufficient) {
         throw new Error(resubmitBalanceCheck.errorMessage || 'Saldo akun sumber tidak mencukupi.');
+      }
+      const resubmitDestDebtCheck = validateTransferDestinationBalance({
+        transactions,
+        destinationAccountId: resubmitSingleTransfer.toAccount,
+        amount: newTx.amount,
+        accountsOverride: financialAccounts,
+        activitiesOverride: activities,
+      });
+      if (!resubmitDestDebtCheck.valid) {
+        throw new Error(
+          resubmitDestDebtCheck.errorMessage ||
+            'Nominal pelunasan melebihi sisa hutang pada akun tujuan.'
+        );
       }
     } else if (
       newTx.type === 'expense' &&

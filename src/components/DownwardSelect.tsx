@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Search } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 
 export interface SelectOptionItem {
   value: string;
@@ -51,9 +51,12 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [coords, setCoords] = useState<MenuCoords | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const initialValueRef = useRef(value);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const suppressNextFocusOpenRef = useRef(false);
 
   const normalizedQuery = searchTerm.trim().toLowerCase();
   const filteredOptions = useMemo(() => {
@@ -72,6 +75,19 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
       }))
       .filter((grp) => grp.options.length > 0);
   }, [groups, normalizedQuery, searchable]);
+
+  const visibleSelectableOptions = useMemo(() => {
+    const flat: SelectOptionItem[] = [];
+    for (const opt of filteredOptions) {
+      if (!opt.disabled) flat.push(opt);
+    }
+    for (const grp of filteredGroups) {
+      for (const opt of grp.options) {
+        if (!opt.disabled) flat.push(opt);
+      }
+    }
+    return flat;
+  }, [filteredGroups, filteredOptions]);
 
   const matchedOption = useMemo(() => {
     const flatMatch = options.find((opt) => opt.value === value);
@@ -136,13 +152,22 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
       if (!target) return;
       if (triggerRef.current?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
+      setSearchTerm('');
+      setHighlightedIdx(-1);
       setOpen(false);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        suppressNextFocusOpenRef.current = true;
+        setSearchTerm('');
+        setHighlightedIdx(-1);
         setOpen(false);
-        triggerRef.current?.focus();
+        if (searchable) {
+          inputRef.current?.blur();
+        } else {
+          triggerRef.current?.focus();
+        }
       }
     };
 
@@ -163,7 +188,36 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
       window.removeEventListener('resize', updateCoords);
       window.removeEventListener('scroll', handleScroll, true);
     };
-  }, [open, updateCoords]);
+  }, [open, searchable, updateCoords]);
+
+  useEffect(() => {
+    if (!open || !searchable) return;
+    if (highlightedIdx < 0 || highlightedIdx >= visibleSelectableOptions.length) return;
+    const highlightedVal = visibleSelectableOptions[highlightedIdx]?.value;
+    if (!highlightedVal || !menuRef.current) return;
+    const escapedVal =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(highlightedVal)
+        : highlightedVal.replace(/"/g, '\\"');
+    const targetEl = menuRef.current.querySelector<HTMLElement>(
+      `[data-option-value="${escapedVal}"]`
+    );
+    targetEl?.scrollIntoView({ block: 'nearest' });
+  }, [highlightedIdx, open, searchable, visibleSelectableOptions]);
+
+  const openSearchableMenu = useCallback(() => {
+    if (disabled) return;
+    if (triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      if (window.innerHeight - rect.bottom < 170) {
+        triggerRef.current.scrollIntoView({ block: 'center', behavior: 'auto' });
+      }
+      setCoords(computeCoords());
+    }
+    setSearchTerm('');
+    setHighlightedIdx(-1);
+    setOpen(true);
+  }, [computeCoords, disabled]);
 
   const handleToggle = () => {
     if (disabled) return;
@@ -175,8 +229,11 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
       const next = computeCoords();
       setCoords(next);
       setSearchTerm('');
+      setHighlightedIdx(-1);
       setOpen(true);
     } else {
+      setSearchTerm('');
+      setHighlightedIdx(-1);
       setOpen(false);
     }
   };
@@ -185,42 +242,219 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
     onChange(nextValue);
     setHasInteracted(nextValue !== '' && nextValue !== 'all');
     setSearchTerm('');
+    setHighlightedIdx(-1);
+    suppressNextFocusOpenRef.current = true;
     setOpen(false);
+    if (searchable) {
+      inputRef.current?.blur();
+    }
   };
 
-  const hasStickyTopBar = Boolean(searchable || menuHeader);
+  const hasStickyTopBar = Boolean(menuHeader);
+
+  const renderOptionButton = (opt: SelectOptionItem) => {
+    const isSelected = opt.value === value;
+    const flatIdx = searchable
+      ? visibleSelectableOptions.findIndex((item) => item.value === opt.value)
+      : -1;
+    const isHighlighted = searchable && flatIdx >= 0 && flatIdx === highlightedIdx;
+    return (
+      <button
+        key={opt.value}
+        type="button"
+        role="option"
+        aria-selected={isSelected}
+        data-option-value={opt.value}
+        disabled={opt.disabled}
+        onMouseDown={(e) => {
+          // Preserve input focus until click completes so mobile/touch & desktop never blur-race
+          if (searchable) e.preventDefault();
+        }}
+        onClick={() => handleSelect(opt.value)}
+        className={`w-full min-h-[40px] px-3 py-2 text-left text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+          isSelected
+            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold'
+            : isHighlighted
+            ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+        }`}
+      >
+        <span className="break-words min-w-0 flex-1">{opt.label}</span>
+        {isSelected && (
+          <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+        )}
+      </button>
+    );
+  };
 
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        disabled={disabled}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={ariaLabel}
-        onClick={handleToggle}
-        className={`flex items-center justify-between gap-2 text-left text-slate-900 dark:text-slate-100 transition-colors cursor-pointer disabled:cursor-not-allowed ${
-          open
-            ? 'border-emerald-600 dark:border-emerald-500 ring-2 ring-emerald-500/15'
-            : 'hover:border-slate-400 dark:hover:border-slate-600'
-        } ${className}`}
-      >
-        <span
-          className={`truncate flex-1 min-w-0 transition-colors ${
-            isMutedLabel
-              ? 'text-slate-400 dark:text-slate-500'
-              : 'text-slate-900 dark:text-slate-100'
-          }`}
+      {searchable ? (
+        <div
+          ref={(el) => {
+            triggerRef.current = el;
+          }}
+          onClick={() => {
+            if (disabled) return;
+            if (!open) {
+              openSearchableMenu();
+            }
+            inputRef.current?.focus();
+          }}
+          className={`flex items-center justify-between gap-2 text-left text-slate-900 dark:text-slate-100 transition-colors cursor-text ${
+            disabled ? 'opacity-60 cursor-not-allowed' : ''
+          } ${
+            open
+              ? 'border-emerald-600 dark:border-emerald-500 ring-2 ring-emerald-500/15'
+              : 'hover:border-slate-400 dark:hover:border-slate-600'
+          } ${className}`}
         >
-          {selectedLabel}
-        </span>
-        <ChevronDown
-          className={`w-4 h-4 shrink-0 text-slate-400 transition-transform duration-150 ${
-            open ? 'rotate-180 text-emerald-600 dark:text-emerald-400' : ''
-          }`}
-        />
-      </button>
+          <input
+            ref={inputRef}
+            type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            aria-label={ariaLabel}
+            disabled={disabled}
+            autoComplete="off"
+            value={open ? searchTerm : matchedOption ? matchedOption.label : ''}
+            placeholder={
+              open
+                ? matchedOption && matchedOption.value !== ''
+                  ? `${matchedOption.label} — ketik untuk ganti...`
+                  : searchPlaceholder
+                : placeholder
+            }
+            onFocus={() => {
+              if (disabled) return;
+              if (suppressNextFocusOpenRef.current) {
+                suppressNextFocusOpenRef.current = false;
+                return;
+              }
+              if (!open) {
+                openSearchableMenu();
+              }
+            }}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              if (!open) {
+                openSearchableMenu();
+              }
+              setSearchTerm(nextVal);
+              setHighlightedIdx(nextVal.trim() ? 0 : -1);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (!open) {
+                  openSearchableMenu();
+                  setHighlightedIdx(0);
+                } else if (visibleSelectableOptions.length > 0) {
+                  setHighlightedIdx((prev) =>
+                    prev < visibleSelectableOptions.length - 1 ? prev + 1 : 0
+                  );
+                }
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (open && visibleSelectableOptions.length > 0) {
+                  setHighlightedIdx((prev) =>
+                    prev > 0 ? prev - 1 : visibleSelectableOptions.length - 1
+                  );
+                }
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (open && visibleSelectableOptions.length > 0) {
+                  const pick =
+                    highlightedIdx >= 0 && highlightedIdx < visibleSelectableOptions.length
+                      ? visibleSelectableOptions[highlightedIdx]
+                      : normalizedQuery
+                      ? visibleSelectableOptions[0]
+                      : null;
+                  if (pick) {
+                    handleSelect(pick.value);
+                  }
+                }
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                suppressNextFocusOpenRef.current = true;
+                setSearchTerm('');
+                setHighlightedIdx(-1);
+                setOpen(false);
+                inputRef.current?.blur();
+              }
+            }}
+            className={`flex-1 min-w-0 w-full bg-transparent border-0 p-0 text-inherit outline-none truncate placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:cursor-not-allowed ${
+              !open && matchedOption && matchedOption.value === ''
+                ? 'text-slate-400 dark:text-slate-500'
+                : 'text-slate-900 dark:text-slate-100'
+            }`}
+          />
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={disabled}
+            aria-label={open ? `Tutup ${ariaLabel || 'daftar'}` : `Buka ${ariaLabel || 'daftar'}`}
+            onMouseDown={(e) => {
+              e.preventDefault();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (disabled) return;
+              if (open) {
+                suppressNextFocusOpenRef.current = true;
+                setSearchTerm('');
+                setHighlightedIdx(-1);
+                setOpen(false);
+                inputRef.current?.blur();
+              } else {
+                openSearchableMenu();
+                inputRef.current?.focus();
+              }
+            }}
+            className="shrink-0 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer disabled:cursor-not-allowed"
+          >
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-150 ${
+                open ? 'rotate-180 text-emerald-600 dark:text-emerald-400' : ''
+              }`}
+            />
+          </button>
+        </div>
+      ) : (
+        <button
+          ref={(el) => {
+            triggerRef.current = el;
+          }}
+          type="button"
+          disabled={disabled}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-label={ariaLabel}
+          onClick={handleToggle}
+          className={`flex items-center justify-between gap-2 text-left text-slate-900 dark:text-slate-100 transition-colors cursor-pointer disabled:cursor-not-allowed ${
+            open
+              ? 'border-emerald-600 dark:border-emerald-500 ring-2 ring-emerald-500/15'
+              : 'hover:border-slate-400 dark:hover:border-slate-600'
+          } ${className}`}
+        >
+          <span
+            className={`truncate flex-1 min-w-0 transition-colors ${
+              isMutedLabel
+                ? 'text-slate-400 dark:text-slate-500'
+                : 'text-slate-900 dark:text-slate-100'
+            }`}
+          >
+            {selectedLabel}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 shrink-0 text-slate-400 transition-transform duration-150 ${
+              open ? 'rotate-180 text-emerald-600 dark:text-emerald-400' : ''
+            }`}
+          />
+        </button>
+      )}
 
       {open &&
         coords &&
@@ -241,19 +475,6 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
           >
             {hasStickyTopBar && (
               <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 px-2.5 pt-1.5 pb-2 border-b border-slate-100 dark:border-slate-800 space-y-1.5">
-                {searchable && (
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      placeholder={searchPlaceholder}
-                      aria-label={searchPlaceholder}
-                      className="w-full min-h-[34px] pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
-                    />
-                  </div>
-                )}
                 {menuHeader}
               </div>
             )}
@@ -264,29 +485,7 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
               </div>
             ) : (
               <>
-                {filteredOptions.map((opt) => {
-                  const isSelected = opt.value === value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      disabled={opt.disabled}
-                      onClick={() => handleSelect(opt.value)}
-                      className={`w-full min-h-[40px] px-3 py-2 text-left text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                        isSelected
-                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold'
-                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span className="break-words min-w-0 flex-1">{opt.label}</span>
-                      {isSelected && (
-                        <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                      )}
-                    </button>
-                  );
-                })}
+                {filteredOptions.map((opt) => renderOptionButton(opt))}
 
                 {filteredGroups.map((grp) => (
                   <div key={grp.label} className="mt-1 first:mt-0">
@@ -297,29 +496,7 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
                     >
                       {grp.label}
                     </div>
-                    {grp.options.map((opt) => {
-                      const isSelected = opt.value === value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          disabled={opt.disabled}
-                          onClick={() => handleSelect(opt.value)}
-                          className={`w-full min-h-[40px] px-3 py-2 text-left text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                            isSelected
-                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold'
-                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="break-words min-w-0 flex-1">{opt.label}</span>
-                          {isSelected && (
-                            <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                          )}
-                        </button>
-                      );
-                    })}
+                    {grp.options.map((opt) => renderOptionButton(opt))}
                   </div>
                 ))}
               </>

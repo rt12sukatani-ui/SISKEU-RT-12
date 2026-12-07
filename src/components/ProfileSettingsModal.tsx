@@ -848,7 +848,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       Kelola Akun Keuangan (Admin &amp; Bendahara)
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Tambah atau hapus akun keuangan tambahan selain akun bawaan Keu. RT &amp; Pinjaman.
+                      Tambah atau hapus akun keuangan tambahan selain akun bawaan Keu. RT, Piutang RT &amp; Hutang / Talangan.
                     </p>
                   </div>
                 </div>
