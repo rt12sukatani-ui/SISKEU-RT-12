@@ -263,6 +263,7 @@ export function formatTimestamp(ts: unknown): string {
 export interface TransactionCategoryOption {
   id: TransactionCategory;
   label: string;
+  description?: string;
 }
 
 export interface TransactionCategoryGroup {
@@ -273,86 +274,93 @@ export interface TransactionCategoryGroup {
 export const TRANSACTION_CATEGORY_GROUPS: Record<'income' | 'expense', TransactionCategoryGroup[]> = {
   income: [
     {
-      groupLabel: 'PENERIMAAN',
+      groupLabel: 'Penerimaan',
       items: [
-        { id: 'iuran_rt', label: 'IURAN RT' },
-        { id: 'bunga_bank_terima', label: 'BUNGA BANK, TERIMA' },
-        { id: 'pinjaman_ke_pihak_lain', label: 'PINJAMAN KE PIHAK LAIN' },
-        { id: 'pengembalian_pinjaman_terima', label: 'PENGEMBALIAN PINJAMAN, TERIMA' },
+        { id: 'iuran_rt', label: 'Iuran RT' },
+        { id: 'bunga_bank_terima', label: 'Bunga Bank, Terima' },
+        { id: 'pinjaman_ke_pihak_lain', label: 'Pinjaman ke Pihak Lain' },
+        { id: 'pengembalian_pinjaman_terima', label: 'Pengembalian Pinjaman, Terima' },
         {
           id: 'pendapatan_lainnya',
-          label: 'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, urunan, dll)',
+          label: 'Pendapatan Lainnya',
+          description: 'Bantuan pemerintah, sumbangan, urunan, dll.',
         },
       ],
     },
   ],
   expense: [
     {
-      groupLabel: 'RUTIN',
+      groupLabel: 'Rutin',
       items: [
         {
           id: 'biaya_operasional',
-          label: 'B. OPERASIONAL (transport, expedisi, perbaikan, konsumsi dll)',
+          label: 'Biaya Operasional',
+          description: 'Transport, ekspedisi, perbaikan, konsumsi, dll.',
         },
         {
           id: 'biaya_bank_pajak_denda',
-          label: 'BIAYA BANK/PAJAK/BUNGA BANK/DENDA, BAYAR',
+          label: 'Biaya Bank & Pajak',
+          description: 'Biaya administrasi bank, pajak, bunga bank, denda',
         },
-        { id: 'gaji_thr', label: 'GAJI/THR' },
-        { id: 'sampah', label: 'SAMPAH' },
-        { id: 'konsumsi', label: 'KONSUMSI (air minum, gula, kopi)' },
-        { id: 'listrik_pdam_internet', label: 'LISTRIK/PDAM/INTERNET' },
-        { id: 'alat_tulis_fotocopy', label: 'ALAT TULIS/FOTO COPY' },
-        { id: 'iuran_rw', label: 'IURAN RW 20' },
-        { id: 'fogging', label: 'FOGGING' },
-        { id: 'inventaris', label: 'INVENTARIS' },
-        { id: 'pengeluaran_hutang', label: 'HUTANG' },
-        { id: 'bayar_hutang', label: 'BAYAR HUTANG' },
+        { id: 'gaji_thr', label: 'Gaji / THR' },
+        { id: 'sampah', label: 'Sampah' },
+        {
+          id: 'konsumsi',
+          label: 'Konsumsi',
+          description: 'Air minum, gula, kopi, dll.',
+        },
+        { id: 'listrik_pdam_internet', label: 'Listrik / PDAM / Internet' },
+        { id: 'alat_tulis_fotocopy', label: 'Alat Tulis / Fotokopi' },
+        { id: 'iuran_rw', label: 'Iuran RW 20' },
+        { id: 'fogging', label: 'Fogging' },
+        { id: 'inventaris', label: 'Inventaris' },
+        { id: 'pengeluaran_hutang', label: 'Hutang' },
+        { id: 'bayar_hutang', label: 'Bayar Hutang' },
       ],
     },
     {
-      groupLabel: 'KEGIATAN/INSIDENTIL',
+      groupLabel: 'Kegiatan / Insidentil',
       items: [
-        { id: 'kegiatan_biaya_pelaksanaan', label: 'biaya pelaksanaan' },
-        { id: 'kegiatan_biaya_bahan', label: 'biaya bahan' },
-        { id: 'kegiatan_biaya_alat', label: 'biaya alat' },
-        { id: 'kegiatan_transport', label: 'transport' },
-        { id: 'kegiatan_upah_honor', label: 'upah/honor' },
-        { id: 'kegiatan_administrasi', label: 'administrasi' },
-        { id: 'kegiatan_atk_laporan', label: 'atk/laporan' },
+        { id: 'kegiatan_biaya_pelaksanaan', label: 'Biaya Pelaksanaan' },
+        { id: 'kegiatan_biaya_bahan', label: 'Biaya Bahan' },
+        { id: 'kegiatan_biaya_alat', label: 'Biaya Alat' },
+        { id: 'kegiatan_transport', label: 'Transport Kegiatan' },
+        { id: 'kegiatan_upah_honor', label: 'Upah / Honor' },
+        { id: 'kegiatan_administrasi', label: 'Administrasi' },
+        { id: 'kegiatan_atk_laporan', label: 'ATK / Laporan' },
       ],
     },
   ],
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {
-  // PENERIMAAN
-  iuran_rt: 'IURAN RT',
-  bunga_bank_terima: 'BUNGA BANK, TERIMA',
-  pinjaman_ke_pihak_lain: 'PINJAMAN KE PIHAK LAIN',
-  pengembalian_pinjaman_terima: 'PENGEMBALIAN PINJAMAN, TERIMA',
-  pendapatan_lainnya: 'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, urunan, dll)',
-  // PENGELUARAN RUTIN
-  biaya_operasional: 'B. OPERASIONAL (transport, expedisi, perbaikan, konsumsi dll)',
-  biaya_bank_pajak_denda: 'BIAYA BANK/PAJAK/BUNGA BANK/DENDA, BAYAR',
-  gaji_thr: 'GAJI/THR',
-  sampah: 'SAMPAH',
-  konsumsi: 'KONSUMSI (air minum, gula, kopi)',
-  listrik_pdam_internet: 'LISTRIK/PDAM/INTERNET',
-  alat_tulis_fotocopy: 'ALAT TULIS/FOTO COPY',
-  iuran_rw: 'IURAN RW 20',
-  fogging: 'FOGGING',
-  inventaris: 'INVENTARIS',
-  pengeluaran_hutang: 'HUTANG',
-  bayar_hutang: 'BAYAR HUTANG',
-  // PENGELUARAN KEGIATAN/INSIDENTIL
-  kegiatan_biaya_pelaksanaan: 'biaya pelaksanaan',
-  kegiatan_biaya_bahan: 'biaya bahan',
-  kegiatan_biaya_alat: 'biaya alat',
-  kegiatan_transport: 'transport',
-  kegiatan_upah_honor: 'upah/honor',
-  kegiatan_administrasi: 'administrasi',
-  kegiatan_atk_laporan: 'atk/laporan',
+  // Penerimaan
+  iuran_rt: 'Iuran RT',
+  bunga_bank_terima: 'Bunga Bank, Terima',
+  pinjaman_ke_pihak_lain: 'Pinjaman ke Pihak Lain',
+  pengembalian_pinjaman_terima: 'Pengembalian Pinjaman, Terima',
+  pendapatan_lainnya: 'Pendapatan Lainnya',
+  // Pengeluaran Rutin
+  biaya_operasional: 'Biaya Operasional',
+  biaya_bank_pajak_denda: 'Biaya Bank & Pajak',
+  gaji_thr: 'Gaji / THR',
+  sampah: 'Sampah',
+  konsumsi: 'Konsumsi',
+  listrik_pdam_internet: 'Listrik / PDAM / Internet',
+  alat_tulis_fotocopy: 'Alat Tulis / Fotokopi',
+  iuran_rw: 'Iuran RW 20',
+  fogging: 'Fogging',
+  inventaris: 'Inventaris',
+  pengeluaran_hutang: 'Hutang',
+  bayar_hutang: 'Bayar Hutang',
+  // Pengeluaran Kegiatan / Insidentil
+  kegiatan_biaya_pelaksanaan: 'Biaya Pelaksanaan',
+  kegiatan_biaya_bahan: 'Biaya Bahan',
+  kegiatan_biaya_alat: 'Biaya Alat',
+  kegiatan_transport: 'Transport Kegiatan',
+  kegiatan_upah_honor: 'Upah / Honor',
+  kegiatan_administrasi: 'Administrasi',
+  kegiatan_atk_laporan: 'ATK / Laporan',
   // Internal / Akun Keuangan
   pindah_buku: 'Pindah Buku',
   pindah_buku_masuk: 'Penerimaan Pindah Buku',
@@ -406,6 +414,8 @@ export const RESIDENT_DEFAULT_CATEGORY_IDS = new Set<string>([
   'pendapatan_lainnya',
 ]);
 
+export const CORE_LOCKED_CATEGORY_IDS = new Set<string>(['iuran_rt']);
+
 export const LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS = new Set<string>([
   // Kategori lama yang sudah digantikan struktur baru
   'iuran_17an_rt',
@@ -454,21 +464,114 @@ export const LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS = new Set<string>([
   'lainnya',
 ]);
 
-const CANONICAL_CATEGORY_IDS = new Set<string>(
+export const CANONICAL_CATEGORY_IDS = new Set<string>(
   [...TRANSACTION_CATEGORY_GROUPS.income, ...TRANSACTION_CATEGORY_GROUPS.expense].flatMap((g) =>
     g.items.map((item) => String(item.id))
   )
 );
 
+const DEFAULT_CATEGORY_META_BY_ID = new Map<
+  string,
+  { type: 'income' | 'expense'; groupLabel: string; label: string; description?: string; sortOrder: number }
+>();
+
+(() => {
+  let order = 1;
+  for (const type of ['income', 'expense'] as const) {
+    for (const grp of TRANSACTION_CATEGORY_GROUPS[type]) {
+      for (const item of grp.items) {
+        DEFAULT_CATEGORY_META_BY_ID.set(String(item.id), {
+          type,
+          groupLabel: grp.groupLabel,
+          label: item.label,
+          description: item.description,
+          sortOrder: order++,
+        });
+      }
+    }
+  }
+})();
+
+// Peta label bawaan versi lama (ALL CAPS / lowercase / deskripsi menyatu di label) untuk upgrade otomatis ke Title Case + description terpisah
+const LEGACY_CANONICAL_EXACT_LABELS: Record<string, string> = {
+  iuran_rt: 'IURAN RT',
+  bunga_bank_terima: 'BUNGA BANK, TERIMA',
+  pinjaman_ke_pihak_lain: 'PINJAMAN KE PIHAK LAIN',
+  pengembalian_pinjaman_terima: 'PENGEMBALIAN PINJAMAN, TERIMA',
+  pendapatan_lainnya: 'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, urunan, dll)',
+  biaya_operasional: 'B. OPERASIONAL (transport, expedisi, perbaikan, konsumsi dll)',
+  biaya_bank_pajak_denda: 'BIAYA BANK/PAJAK/BUNGA BANK/DENDA, BAYAR',
+  gaji_thr: 'GAJI/THR',
+  sampah: 'SAMPAH',
+  konsumsi: 'KONSUMSI (air minum, gula, kopi)',
+  listrik_pdam_internet: 'LISTRIK/PDAM/INTERNET',
+  alat_tulis_fotocopy: 'ALAT TULIS/FOTO COPY',
+  iuran_rw: 'IURAN RW 20',
+  fogging: 'FOGGING',
+  inventaris: 'INVENTARIS',
+  pengeluaran_hutang: 'HUTANG',
+  bayar_hutang: 'BAYAR HUTANG',
+  kegiatan_biaya_pelaksanaan: 'biaya pelaksanaan',
+  kegiatan_biaya_bahan: 'biaya bahan',
+  kegiatan_biaya_alat: 'biaya alat',
+  kegiatan_transport: 'transport',
+  kegiatan_upah_honor: 'upah/honor',
+  kegiatan_administrasi: 'administrasi',
+  kegiatan_atk_laporan: 'atk/laporan',
+};
+
+const LEGACY_GROUP_LABEL_UPGRADE: Record<string, string> = {
+  PENERIMAAN: 'Penerimaan',
+  RUTIN: 'Rutin',
+  'KEGIATAN/INSIDENTIL': 'Kegiatan / Insidentil',
+  LAINNYA: 'Lainnya',
+};
+
+export function normalizeCategoryGroupLabel(groupLabel: string): string {
+  const trimmed = (groupLabel || '').trim();
+  if (!trimmed) return 'Lainnya';
+  return LEGACY_GROUP_LABEL_UPGRADE[trimmed] || trimmed;
+}
+
+export function normalizeTransactionCategoryRecord(
+  rec: TransactionCategoryRecord
+): TransactionCategoryRecord {
+  const id = (rec.id || '').trim();
+  const def = DEFAULT_CATEGORY_META_BY_ID.get(id);
+  const rawLabel = (rec.label || '').trim();
+  const legacyExact = LEGACY_CANONICAL_EXACT_LABELS[id];
+  const isUntouchedLegacyLabel = Boolean(def && (!rawLabel || rawLabel === legacyExact));
+  const nextLabel = isUntouchedLegacyLabel && def ? def.label : rawLabel || def?.label || id;
+  const rawDesc = (rec.description || '').trim();
+  const shouldBackfillDesc =
+    !rawDesc && Boolean(def?.description) && (isUntouchedLegacyLabel || nextLabel === def?.label);
+  const nextDesc = rawDesc || (shouldBackfillDesc ? def?.description : undefined);
+  const nextGroupLabel = normalizeCategoryGroupLabel(rec.groupLabel || def?.groupLabel || 'Lainnya');
+
+  return {
+    ...rec,
+    id,
+    groupLabel: nextGroupLabel,
+    label: nextLabel,
+    description: nextDesc || undefined,
+  };
+}
+
 const syncedCategoryLabelMap = new Map<string, string>();
+const syncedCategoryDescriptionMap = new Map<string, string>();
 
 export function syncCategoryLabelRegistry(records: TransactionCategoryRecord[]): void {
   syncedCategoryLabelMap.clear();
-  for (const rec of records) {
-    const id = (rec.id || '').trim();
+  syncedCategoryDescriptionMap.clear();
+  for (const rawRec of records) {
+    const rec = normalizeTransactionCategoryRecord(rawRec);
+    const id = rec.id;
     const label = (rec.label || '').trim();
     if (id && label) {
       syncedCategoryLabelMap.set(id, label);
+    }
+    if (id && rec.description) {
+      syncedCategoryDescriptionMap.set(id, rec.description);
     }
   }
 }
@@ -487,6 +590,7 @@ export function getDefaultTransactionCategoryRecords(
           type,
           groupLabel: group.groupLabel,
           label: item.label,
+          description: item.description,
           showInResidentForm: type === 'income' && RESIDENT_DEFAULT_CATEGORY_IDS.has(String(item.id)),
           active: true,
           sortOrder: sortOrder++,
@@ -505,55 +609,64 @@ export function buildCategoryGroupsFromRecords(
   options?: { residentOnly?: boolean }
 ): TransactionCategoryGroup[] {
   const residentOnly = Boolean(options?.residentOnly);
-  const recordById = new Map<string, TransactionCategoryRecord>();
-  for (const rec of records || []) {
-    const id = (rec.id || '').trim();
-    if (id) recordById.set(id, rec);
+
+  if (!records || records.length === 0) {
+    return TRANSACTION_CATEGORY_GROUPS[type]
+      .map((grp) => ({
+        groupLabel: grp.groupLabel,
+        items: grp.items.filter(
+          (item) => !residentOnly || RESIDENT_DEFAULT_CATEGORY_IDS.has(String(item.id))
+        ),
+      }))
+      .filter((grp) => grp.items.length > 0);
   }
 
-  const groupMap = new Map<string, TransactionCategoryOption[]>();
+  const normalizedById = new Map<string, TransactionCategoryRecord>();
+  for (const rawRec of records) {
+    const norm = normalizeTransactionCategoryRecord(rawRec);
+    if (norm.id) {
+      normalizedById.set(norm.id, norm);
+    }
+  }
 
-  // 1. Always render canonical CSV groups & ordering first
-  for (const grp of TRANSACTION_CATEGORY_GROUPS[type]) {
-    const items: TransactionCategoryOption[] = [];
-    for (const item of grp.items) {
-      const idStr = String(item.id);
-      const synced = recordById.get(idStr);
-      if (synced && synced.active === false) continue;
-      if (residentOnly && !RESIDENT_DEFAULT_CATEGORY_IDS.has(idStr)) continue;
-      items.push({
-        id: item.id,
-        label: item.label,
+  // Pastikan kategori kanonik yang belum tercatat tetap tersedia sebagai fallback
+  let maxOrder = records.reduce((max, r) => Math.max(max, Number(r.sortOrder) || 0), 0);
+  for (const [defId, defMeta] of DEFAULT_CATEGORY_META_BY_ID.entries()) {
+    if (defMeta.type === type && !normalizedById.has(defId)) {
+      normalizedById.set(defId, {
+        id: defId,
+        type,
+        groupLabel: defMeta.groupLabel,
+        label: defMeta.label,
+        description: defMeta.description,
+        showInResidentForm: type === 'income' && RESIDENT_DEFAULT_CATEGORY_IDS.has(defId),
+        active: true,
+        sortOrder: ++maxOrder,
       });
     }
-    if (items.length > 0) {
-      groupMap.set(grp.groupLabel, items);
-    }
   }
 
-  // 2. Append any genuinely new custom categories added by admin in Google Sheets
-  if (records && records.length > 0) {
-    const customRecords = records
-      .filter((rec) => {
-        const id = (rec.id || '').trim();
-        if (!id) return false;
-        if (CANONICAL_CATEGORY_IDS.has(id) || LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(id)) {
-          return false;
-        }
-        return (
-          rec.type === type &&
-          rec.active !== false &&
-          (!residentOnly || rec.showInResidentForm === true)
-        );
-      })
-      .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, 'id'));
+  const eligibleRecords = Array.from(normalizedById.values())
+    .filter((rec) => {
+      if (!rec.id) return false;
+      if (LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(rec.id)) return false;
+      if (rec.type !== type) return false;
+      if (rec.active === false) return false;
+      if (residentOnly && !rec.showInResidentForm) return false;
+      return true;
+    })
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, 'id'));
 
-    for (const rec of customRecords) {
-      const key = (rec.groupLabel || 'LAINNYA').trim() || 'LAINNYA';
-      const list = groupMap.get(key) || [];
-      list.push({ id: rec.id as TransactionCategory, label: rec.label || rec.id });
-      groupMap.set(key, list);
-    }
+  const groupMap = new Map<string, TransactionCategoryOption[]>();
+  for (const rec of eligibleRecords) {
+    const key = normalizeCategoryGroupLabel(rec.groupLabel);
+    const list = groupMap.get(key) || [];
+    list.push({
+      id: rec.id as TransactionCategory,
+      label: rec.label || rec.id,
+      description: rec.description,
+    });
+    groupMap.set(key, list);
   }
 
   return Array.from(groupMap.entries()).map(([groupLabel, items]) => ({
@@ -563,9 +676,6 @@ export function buildCategoryGroupsFromRecords(
 }
 
 export function getCategoryLabel(category: string): string {
-  if (CANONICAL_CATEGORY_IDS.has(category) && CATEGORY_LABELS[category]) {
-    return CATEGORY_LABELS[category];
-  }
   const synced = syncedCategoryLabelMap.get(category);
   if (category === 'pindah_buku_masuk') {
     if (
@@ -580,13 +690,19 @@ export function getCategoryLabel(category: string): string {
   return CATEGORY_LABELS[category] || category;
 }
 
+export function getCategoryDescription(category: string): string | undefined {
+  const synced = syncedCategoryDescriptionMap.get(category);
+  if (synced) return synced;
+  return DEFAULT_CATEGORY_META_BY_ID.get(category)?.description;
+}
+
 export function getTransactionDisplayTitle(tx: KasTransaction): string {
   const rawTitle = (tx.title || '').trim();
   if (
     rawTitle.toLowerCase() ===
     'pendapatan lainnya (bantuan pemerintah, sumbangan, patungan/urunan, titipan (17an, pkk, arisan), dll)'
   ) {
-    return CATEGORY_LABELS.pendapatan_lainnya;
+    return getCategoryLabel('pendapatan_lainnya');
   }
   if (tx.category === 'pindah_buku_masuk' && tx.type === 'income') {
     if (/^penerimaan\b/i.test(rawTitle)) {
@@ -765,20 +881,36 @@ export function getResidentFamilyStatusForMonth(
   }
 
   // Fallback untuk riwayat lama: kunci berdasarkan snapshot transaksi pada bulan tersebut
+  // atau snapshot transaksi terbaru sebelum bulan tersebut jika belum ada familyStatusLog
   if (residentTransactions && residentTransactions.length > 0) {
-    const monthTxWithStatus = residentTransactions.find(
+    const validTxs = residentTransactions.filter(
       (t) =>
         isTransactionForResident(t, resident) &&
         t.type === 'income' &&
         isResidentDuesCategory(t.category) &&
-        t.billingMonth === yearMonth &&
         !isTransactionCancelledOrRejected(t) &&
+        /^\d{4}-\d{2}$/.test(t.billingMonth || '') &&
         (t.familyStatus === 'umum' ||
           t.familyStatus === 'khusus' ||
           t.familyStatus === 'non_partisipan')
     );
+    const monthTxWithStatus = validTxs.find((t) => t.billingMonth === yearMonth);
     if (monthTxWithStatus?.familyStatus) {
       return monthTxWithStatus.familyStatus;
+    }
+    if (/^\d{4}-\d{2}$/.test(yearMonth)) {
+      let latestPriorTx: KasTransaction | null = null;
+      for (const t of validTxs) {
+        if (
+          t.billingMonth <= yearMonth &&
+          (!latestPriorTx || t.billingMonth > latestPriorTx.billingMonth)
+        ) {
+          latestPriorTx = t;
+        }
+      }
+      if (latestPriorTx?.familyStatus) {
+        return latestPriorTx.familyStatus;
+      }
     }
   }
 
@@ -1105,8 +1237,15 @@ export function calculatePeriodDuesTarget(
   periodMonths: number
 ): {
   totalAmount: number;
+  officialShortfall: number;
+  pendingCoveredAmount: number;
   endMonth: string;
   hasAlreadyPaidMonths: boolean;
+  hasPendingMonths: boolean;
+  alreadyPaidMonths: string[];
+  pendingMonths: string[];
+  allSelectedSettled: boolean;
+  allSelectedSettledOrPending: boolean;
   fullRateTotal: number;
 } {
   const safePeriod = Math.max(1, Math.min(12, Math.round(periodMonths || 1)));
@@ -1122,16 +1261,28 @@ export function calculatePeriodDuesTarget(
       /^\d{4}-\d{2}$/.test(t.billingMonth || '')
   );
 
-  const startLedger = calculateResidentLedger(resident, allTransactions, safeStart);
-  let carry = startLedger.carryOverFromPrev;
-  let totalShortfall = 0;
-  let fullRateTotal = 0;
-  let alreadyPaidMonthsCount = 0;
-  let cursor = safeStart;
+  let earliestMonth = safeStart;
+  for (const t of userTxs) {
+    if (t.billingMonth < earliestMonth) {
+      earliestMonth = t.billingMonth;
+    }
+  }
 
-  for (let i = 0; i < safePeriod; i++) {
+  let runningApprovedSurplus = 0;
+  let runningCombinedSurplus = 0;
+  let officialShortfall = 0;
+  let netShortfallAfterPending = 0;
+  let pendingCoveredAmount = 0;
+  let fullRateTotal = 0;
+  const alreadyPaidMonths: string[] = [];
+  const pendingMonths: string[] = [];
+
+  let cursor = earliestMonth;
+  let steps = 0;
+  const MAX_MONTHS = 240;
+
+  while (cursor <= endMonth && steps < MAX_MONTHS) {
     const { tariff } = getResidentEffectiveTariffForMonth(resident, cursor, userTxs);
-    fullRateTotal += tariff;
 
     const approvedInMonth = userTxs
       .filter(
@@ -1141,31 +1292,123 @@ export function calculatePeriodDuesTarget(
       )
       .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
-    const available = carry + approvedInMonth;
-    if (available >= tariff) {
-      alreadyPaidMonthsCount++;
-      carry = available - tariff;
-    } else {
-      totalShortfall += tariff - available;
-      carry = 0;
+    const pendingInMonth = userTxs
+      .filter((t) => t.billingMonth === cursor && t.status === 'pending')
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const availableApproved = runningApprovedSurplus + approvedInMonth;
+    const officialMonthShortfall = Math.max(0, tariff - availableApproved);
+    runningApprovedSurplus = Math.max(0, availableApproved - tariff);
+
+    const availableCombined = runningCombinedSurplus + approvedInMonth + pendingInMonth;
+    const netMonthShortfall = Math.max(0, tariff - availableCombined);
+    runningCombinedSurplus = Math.max(0, availableCombined - tariff);
+
+    if (cursor >= safeStart && cursor <= endMonth) {
+      fullRateTotal += tariff;
+      officialShortfall += officialMonthShortfall;
+      netShortfallAfterPending += netMonthShortfall;
+      const pendingUsed = Math.max(0, officialMonthShortfall - netMonthShortfall);
+      pendingCoveredAmount += pendingUsed;
+
+      if (officialMonthShortfall === 0) {
+        alreadyPaidMonths.push(cursor);
+      } else if (netMonthShortfall === 0 || pendingUsed > 0 || pendingInMonth > 0) {
+        pendingMonths.push(cursor);
+      }
     }
 
     cursor = advanceYearMonth(cursor);
+    steps++;
   }
 
+  const allSelectedSettled = officialShortfall === 0;
+  const allSelectedSettledOrPending = netShortfallAfterPending === 0;
+
   return {
-    totalAmount: totalShortfall > 0 ? totalShortfall : fullRateTotal,
+    totalAmount: netShortfallAfterPending,
+    officialShortfall,
+    pendingCoveredAmount,
     endMonth,
-    hasAlreadyPaidMonths: alreadyPaidMonthsCount > 0,
+    hasAlreadyPaidMonths: alreadyPaidMonths.length > 0,
+    hasPendingMonths: pendingMonths.length > 0,
+    alreadyPaidMonths,
+    pendingMonths,
+    allSelectedSettled,
+    allSelectedSettledOrPending,
     fullRateTotal,
   };
+}
+
+export function getNextActionableDuesMonth(
+  resident: ResidentPublic,
+  allTransactions: KasTransaction[],
+  referenceMonth: string = getCurrentYearMonth()
+): string {
+  const safeRef = /^\d{4}-\d{2}$/.test(referenceMonth) ? referenceMonth : getCurrentYearMonth();
+
+  const userTxs = allTransactions.filter(
+    (t) =>
+      isTransactionForResident(t, resident) &&
+      t.type === 'income' &&
+      isResidentDuesCategory(t.category) &&
+      !isTransactionCancelledOrRejected(t) &&
+      /^\d{4}-\d{2}$/.test(t.billingMonth || '')
+  );
+
+  if (userTxs.length === 0) {
+    return safeRef;
+  }
+
+  let earliestMonth = safeRef;
+  let latestTxMonth = safeRef;
+  for (const t of userTxs) {
+    if (t.billingMonth < earliestMonth) earliestMonth = t.billingMonth;
+    if (t.billingMonth > latestTxMonth) latestTxMonth = t.billingMonth;
+  }
+
+  let runningCombinedSurplus = 0;
+  let cursor = earliestMonth;
+  let steps = 0;
+  const MAX_MONTHS = 240;
+
+  while (steps < MAX_MONTHS) {
+    const { tariff } = getResidentEffectiveTariffForMonth(resident, cursor, userTxs);
+
+    const combinedInMonth = userTxs
+      .filter(
+        (t) =>
+          t.billingMonth === cursor &&
+          (t.status === 'approved' || t.status === 'kurang_bayar' || t.status === 'pending')
+      )
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+    const available = runningCombinedSurplus + combinedInMonth;
+
+    if (tariff === 0 && cursor >= safeRef && cursor >= latestTxMonth && available === 0) {
+      return safeRef;
+    }
+
+    if (cursor >= safeRef && available < tariff) {
+      return cursor;
+    }
+
+    runningCombinedSurplus = Math.max(0, available - tariff);
+    cursor = advanceYearMonth(cursor);
+    steps++;
+  }
+
+  return cursor;
 }
 
 export function previewPaymentPeriodCoverage(
   resident: ResidentPublic,
   otherTransactions: KasTransaction[],
   startMonth: string,
-  paymentAmount: number
+  paymentAmount: number,
+  options?: {
+    statusTransactions?: KasTransaction[];
+  }
 ): {
   coveredCount: number;
   startMonth: string;
@@ -1184,6 +1427,16 @@ export function previewPaymentPeriodCoverage(
       !isTransactionCancelledOrRejected(t) &&
       /^\d{4}-\d{2}$/.test(t.billingMonth || '')
   );
+  const statusTxs = options?.statusTransactions
+    ? options.statusTransactions.filter(
+        (t) =>
+          isTransactionForResident(t, resident) &&
+          t.type === 'income' &&
+          isResidentDuesCategory(t.category) &&
+          !isTransactionCancelledOrRejected(t) &&
+          /^\d{4}-\d{2}$/.test(t.billingMonth || '')
+      )
+    : userTxs;
 
   const startLedger = calculateResidentLedger(resident, otherTransactions, safeStart);
   let carry = startLedger.carryOverFromPrev + amt;
@@ -1194,7 +1447,11 @@ export function previewPaymentPeriodCoverage(
   let shortfallInStartMonth = 0;
 
   for (let i = 0; i < 60; i++) {
-    const { tariff } = getResidentEffectiveTariffForMonth(resident, cursor, userTxs);
+    if (i > 0 && carry <= 0) {
+      break;
+    }
+
+    const { tariff } = getResidentEffectiveTariffForMonth(resident, cursor, statusTxs);
     const approvedInMonth = userTxs
       .filter(
         (t) =>
@@ -1210,19 +1467,19 @@ export function previewPaymentPeriodCoverage(
         endMonth = cursor;
         remainderForNextMonth = available;
       } else {
-        remainderForNextMonth = available;
+        remainderForNextMonth = carry;
       }
       break;
     }
     if (available >= tariff) {
       coveredCount++;
       endMonth = cursor;
-      carry = available - tariff;
+      carry = i === 0 ? available - tariff : Math.max(0, carry - tariff);
     } else {
       if (i === 0) {
         shortfallInStartMonth = tariff - available;
       } else {
-        remainderForNextMonth = available;
+        remainderForNextMonth = carry;
       }
       break;
     }

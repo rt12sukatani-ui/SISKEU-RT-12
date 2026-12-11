@@ -5,6 +5,7 @@ import { Check, ChevronDown } from 'lucide-react';
 export interface SelectOptionItem {
   value: string;
   label: string;
+  description?: string;
   disabled?: boolean;
 }
 
@@ -59,22 +60,27 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
   const suppressNextFocusOpenRef = useRef(false);
 
   const normalizedQuery = searchTerm.trim().toLowerCase();
+  const matchesQuery = useCallback(
+    (opt: SelectOptionItem) =>
+      opt.label.toLowerCase().includes(normalizedQuery) ||
+      Boolean(opt.description && opt.description.toLowerCase().includes(normalizedQuery)),
+    [normalizedQuery]
+  );
+
   const filteredOptions = useMemo(() => {
     if (!searchable || !normalizedQuery) return options;
-    return options.filter((opt) => opt.label.toLowerCase().includes(normalizedQuery));
-  }, [normalizedQuery, options, searchable]);
+    return options.filter(matchesQuery);
+  }, [matchesQuery, normalizedQuery, options, searchable]);
 
   const filteredGroups = useMemo(() => {
     if (!searchable || !normalizedQuery) return groups;
     return groups
       .map((grp) => ({
         ...grp,
-        options: grp.options.filter((opt) =>
-          opt.label.toLowerCase().includes(normalizedQuery)
-        ),
+        options: grp.options.filter(matchesQuery),
       }))
       .filter((grp) => grp.options.length > 0);
-  }, [groups, normalizedQuery, searchable]);
+  }, [groups, matchesQuery, normalizedQuery, searchable]);
 
   const visibleSelectableOptions = useMemo(() => {
     const flat: SelectOptionItem[] = [];
@@ -190,11 +196,13 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
     };
   }, [open, searchable, updateCoords]);
 
+  const lastPointerTypeRef = useRef<string>('mouse');
+
   useEffect(() => {
-    if (!open || !searchable) return;
+    if (!open) return;
     if (highlightedIdx < 0 || highlightedIdx >= visibleSelectableOptions.length) return;
     const highlightedVal = visibleSelectableOptions[highlightedIdx]?.value;
-    if (!highlightedVal || !menuRef.current) return;
+    if (highlightedVal === undefined || !menuRef.current) return;
     const escapedVal =
       typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
         ? CSS.escape(highlightedVal)
@@ -203,7 +211,7 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
       `[data-option-value="${escapedVal}"]`
     );
     targetEl?.scrollIntoView({ block: 'nearest' });
-  }, [highlightedIdx, open, searchable, visibleSelectableOptions]);
+  }, [highlightedIdx, open, visibleSelectableOptions]);
 
   const openSearchableMenu = useCallback(() => {
     if (disabled) return;
@@ -219,18 +227,32 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
     setOpen(true);
   }, [computeCoords, disabled]);
 
+  const openStandardMenu = useCallback(
+    (initialIdx?: number) => {
+      if (disabled) return;
+      if (triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        if (window.innerHeight - rect.bottom < 170) {
+          triggerRef.current.scrollIntoView({ block: 'center', behavior: 'auto' });
+        }
+        setCoords(computeCoords());
+      }
+      setSearchTerm('');
+      if (typeof initialIdx === 'number') {
+        setHighlightedIdx(initialIdx);
+      } else {
+        const currentIdx = visibleSelectableOptions.findIndex((opt) => opt.value === value);
+        setHighlightedIdx(currentIdx >= 0 ? currentIdx : visibleSelectableOptions.length > 0 ? 0 : -1);
+      }
+      setOpen(true);
+    },
+    [computeCoords, disabled, value, visibleSelectableOptions]
+  );
+
   const handleToggle = () => {
     if (disabled) return;
-    if (!open && triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      if (window.innerHeight - rect.bottom < 170) {
-        triggerRef.current.scrollIntoView({ block: 'center', behavior: 'auto' });
-      }
-      const next = computeCoords();
-      setCoords(next);
-      setSearchTerm('');
-      setHighlightedIdx(-1);
-      setOpen(true);
+    if (!open) {
+      openStandardMenu();
     } else {
       setSearchTerm('');
       setHighlightedIdx(-1);
@@ -238,15 +260,32 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
     }
   };
 
-  const handleSelect = (nextValue: string) => {
+  const handleSelect = (
+    nextValue: string,
+    opts?: { preserveFocus?: boolean; viaTab?: boolean }
+  ) => {
     onChange(nextValue);
     setHasInteracted(nextValue !== '' && nextValue !== 'all');
     setSearchTerm('');
     setHighlightedIdx(-1);
-    suppressNextFocusOpenRef.current = true;
     setOpen(false);
+
+    if (opts?.viaTab) {
+      // Allow browser's native Tab key behavior to move focus straight to the next control
+      return;
+    }
+
     if (searchable) {
-      inputRef.current?.blur();
+      const isTouch = lastPointerTypeRef.current === 'touch';
+      if (opts?.preserveFocus === false || isTouch) {
+        suppressNextFocusOpenRef.current = true;
+        inputRef.current?.blur();
+      } else {
+        suppressNextFocusOpenRef.current = true;
+        inputRef.current?.focus();
+      }
+    } else if (opts?.preserveFocus !== false && lastPointerTypeRef.current !== 'touch') {
+      triggerRef.current?.focus();
     }
   };
 
@@ -254,34 +293,52 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
 
   const renderOptionButton = (opt: SelectOptionItem) => {
     const isSelected = opt.value === value;
-    const flatIdx = searchable
-      ? visibleSelectableOptions.findIndex((item) => item.value === opt.value)
-      : -1;
-    const isHighlighted = searchable && flatIdx >= 0 && flatIdx === highlightedIdx;
+    const flatIdx = visibleSelectableOptions.findIndex((item) => item.value === opt.value);
+    const isHighlighted = flatIdx >= 0 && flatIdx === highlightedIdx;
     return (
       <button
         key={opt.value}
         type="button"
         role="option"
+        tabIndex={-1}
         aria-selected={isSelected}
         data-option-value={opt.value}
         disabled={opt.disabled}
+        onPointerDown={(e) => {
+          lastPointerTypeRef.current = e.pointerType || 'mouse';
+        }}
         onMouseDown={(e) => {
-          // Preserve input focus until click completes so mobile/touch & desktop never blur-race
-          if (searchable) e.preventDefault();
+          // Preserve trigger/input focus until click completes so Tab immediately advances from this control
+          e.preventDefault();
+        }}
+        onMouseMove={() => {
+          if (flatIdx >= 0 && highlightedIdx !== flatIdx) {
+            setHighlightedIdx(flatIdx);
+          }
         }}
         onClick={() => handleSelect(opt.value)}
-        className={`w-full min-h-[40px] px-3 py-2 text-left text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-          isSelected
+        className={`w-full min-h-[40px] px-3 py-2 text-left text-xs sm:text-sm flex ${
+          opt.description ? 'items-start' : 'items-center'
+        } justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+          isHighlighted
+            ? isSelected
+              ? 'bg-emerald-100 dark:bg-emerald-900/70 text-emerald-900 dark:text-emerald-200 font-semibold'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+            : isSelected
             ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold'
-            : isHighlighted
-            ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
             : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
         }`}
       >
-        <span className="break-words min-w-0 flex-1">{opt.label}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block break-words">{opt.label}</span>
+          {opt.description && (
+            <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400 leading-snug mt-0.5 break-words">
+              {opt.description}
+            </span>
+          )}
+        </span>
         {isSelected && (
-          <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+          <Check className={`w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400 ${opt.description ? 'mt-0.5' : ''}`} />
         )}
       </button>
     );
@@ -293,6 +350,9 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
         <div
           ref={(el) => {
             triggerRef.current = el;
+          }}
+          onPointerDown={(e) => {
+            lastPointerTypeRef.current = e.pointerType || 'mouse';
           }}
           onClick={() => {
             if (disabled) return;
@@ -373,7 +433,26 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
                       ? visibleSelectableOptions[0]
                       : null;
                   if (pick) {
-                    handleSelect(pick.value);
+                    lastPointerTypeRef.current = 'mouse';
+                    handleSelect(pick.value, { preserveFocus: true });
+                  }
+                }
+              } else if (e.key === 'Tab') {
+                if (open) {
+                  const pick =
+                    visibleSelectableOptions.length > 0
+                      ? highlightedIdx >= 0 && highlightedIdx < visibleSelectableOptions.length
+                        ? visibleSelectableOptions[highlightedIdx]
+                        : normalizedQuery
+                        ? visibleSelectableOptions[0]
+                        : null
+                      : null;
+                  if (pick) {
+                    handleSelect(pick.value, { viaTab: true });
+                  } else {
+                    setSearchTerm('');
+                    setHighlightedIdx(-1);
+                    setOpen(false);
                   }
                 }
               } else if (e.key === 'Escape') {
@@ -432,8 +511,93 @@ export const DownwardSelect: React.FC<DownwardSelectProps> = ({
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-label={ariaLabel}
+          onPointerDown={(e) => {
+            lastPointerTypeRef.current = e.pointerType || 'mouse';
+          }}
           onClick={handleToggle}
-          className={`flex items-center justify-between gap-2 text-left text-slate-900 dark:text-slate-100 transition-colors cursor-pointer disabled:cursor-not-allowed ${
+          onKeyDown={(e) => {
+            if (disabled) return;
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              if (!open) {
+                openStandardMenu();
+              } else if (visibleSelectableOptions.length > 0) {
+                setHighlightedIdx((prev) =>
+                  prev < visibleSelectableOptions.length - 1 ? prev + 1 : 0
+                );
+              }
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (!open) {
+                const currentIdx = visibleSelectableOptions.findIndex((opt) => opt.value === value);
+                openStandardMenu(
+                  currentIdx >= 0
+                    ? currentIdx
+                    : Math.max(0, visibleSelectableOptions.length - 1)
+                );
+              } else if (visibleSelectableOptions.length > 0) {
+                setHighlightedIdx((prev) =>
+                  prev > 0 ? prev - 1 : visibleSelectableOptions.length - 1
+                );
+              }
+            } else if (e.key === 'Home' && open && visibleSelectableOptions.length > 0) {
+              e.preventDefault();
+              setHighlightedIdx(0);
+            } else if (e.key === 'End' && open && visibleSelectableOptions.length > 0) {
+              e.preventDefault();
+              setHighlightedIdx(visibleSelectableOptions.length - 1);
+            } else if ((e.key === 'Enter' || e.key === ' ') && open) {
+              e.preventDefault();
+              if (highlightedIdx >= 0 && highlightedIdx < visibleSelectableOptions.length) {
+                const pick = visibleSelectableOptions[highlightedIdx];
+                lastPointerTypeRef.current = 'mouse';
+                handleSelect(pick.value, { preserveFocus: true });
+              } else {
+                setOpen(false);
+                setHighlightedIdx(-1);
+              }
+            } else if (e.key === 'Tab') {
+              if (open) {
+                const pick =
+                  highlightedIdx >= 0 && highlightedIdx < visibleSelectableOptions.length
+                    ? visibleSelectableOptions[highlightedIdx]
+                    : null;
+                if (pick && (pick.value !== value || !hasInteracted)) {
+                  handleSelect(pick.value, { viaTab: true });
+                } else {
+                  setSearchTerm('');
+                  setHighlightedIdx(-1);
+                  setOpen(false);
+                }
+              }
+            } else if (
+              e.key.length === 1 &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey &&
+              visibleSelectableOptions.length > 0
+            ) {
+              const char = e.key.toLowerCase();
+              const startFrom = open && highlightedIdx >= 0 ? highlightedIdx + 1 : 0;
+              let foundIdx = visibleSelectableOptions.findIndex(
+                (opt, i) => i >= startFrom && opt.label.trim().toLowerCase().startsWith(char)
+              );
+              if (foundIdx === -1) {
+                foundIdx = visibleSelectableOptions.findIndex((opt) =>
+                  opt.label.trim().toLowerCase().startsWith(char)
+                );
+              }
+              if (foundIdx >= 0) {
+                e.preventDefault();
+                if (!open) {
+                  openStandardMenu(foundIdx);
+                } else {
+                  setHighlightedIdx(foundIdx);
+                }
+              }
+            }
+          }}
+          className={`flex items-center justify-between gap-2 text-left text-slate-900 dark:text-slate-100 transition-colors cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:border-emerald-600 dark:focus-visible:border-emerald-500 focus-visible:ring-2 focus-visible:ring-emerald-500/20 ${
             open
               ? 'border-emerald-600 dark:border-emerald-500 ring-2 ring-emerald-500/15'
               : 'hover:border-slate-400 dark:hover:border-slate-600'

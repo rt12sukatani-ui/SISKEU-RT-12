@@ -39,6 +39,7 @@ import {
   normalizeCoordinatorAccountId,
   normalizeFinancialAccount,
   normalizeFinancialAccountRecords,
+  normalizeTransactionCategoryRecord,
   syncDynamicAccountsRegistry,
 } from '../utils/format';
 import { isCoordinatorPosition, syncDynamicActivitiesRbac } from '../utils/rbac';
@@ -217,6 +218,7 @@ export const SHEET_HEADERS: Record<SheetTabName, string[]> = {
     'aktif',
     'urutan',
     'diperbarui_pada',
+    'keterangan',
   ],
   pengumuman: [
     'id',
@@ -1641,17 +1643,19 @@ function parseTablesToSnapshot(
       const activeRaw = pick(r, 'aktif', 'active');
       const residentRaw = pick(r, 'tampil_di_warga', 'showInResidentForm');
       const sortRaw = pick(r, 'urutan', 'sortOrder');
-      return {
+      const description = pick(r, 'keterangan', 'description', 'catatan').trim() || undefined;
+      return normalizeTransactionCategoryRecord({
         id,
         type: parseTransactionType(pick(r, 'jenis', 'type')),
-        groupLabel: pick(r, 'kelompok', 'groupLabel', 'grup').trim() || 'LAINNYA',
+        groupLabel: pick(r, 'kelompok', 'groupLabel', 'grup').trim() || 'Lainnya',
         label: label || id,
+        description,
         showInResidentForm: parseBoolId(residentRaw),
         active: activeRaw ? parseBoolId(activeRaw) : true,
         sortOrder:
           sortRaw !== '' && !Number.isNaN(Number(sortRaw)) ? Number(sortRaw) : idx + 1,
         updatedAt: pick(r, 'diperbarui_pada', 'updatedAt'),
-      };
+      });
     })
     .filter((c) => Boolean(c.id))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, 'id'));
@@ -2190,6 +2194,7 @@ export function categoryRecordToRow(
     c.active ? 'ya' : 'tidak',
     String(c.sortOrder ?? 0),
     c.updatedAt || updatedAtIso,
+    c.description || '',
   ];
 }
 
@@ -2210,6 +2215,23 @@ export async function syncCategoriesToSheet(
     (def) => !existingById.has(def.id.trim().toLowerCase())
   );
 
+  const upgradedExistingRows: TransactionCategoryRecord[] = [];
+  for (const existing of existingCategories) {
+    const id = (existing.id || '').trim();
+    if (!id || LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(id)) continue;
+    const normalized = normalizeTransactionCategoryRecord(existing);
+    if (
+      normalized.label !== existing.label ||
+      normalized.groupLabel !== existing.groupLabel ||
+      (normalized.description || '') !== (existing.description || '')
+    ) {
+      upgradedExistingRows.push({
+        ...normalized,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
   const legacyIdsToRemove = existingCategories
     .map((c) => (c.id || '').trim())
     .filter(
@@ -2219,26 +2241,28 @@ export async function syncCategoriesToSheet(
         LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(id)
     );
 
-  // Upsert semua kategori kanonik terbaru agar label, grup, dan urutan di Sheet selalu sinkron
-  await upsertSheetRowsByKey(
-    conn,
-    SHEET_TABS.CATEGORIES,
-    defaults.map((c) => categoryRecordToRow(c, nowIso))
-  );
+  const rowsToUpsert = [...missingDefaults, ...upgradedExistingRows];
+  if (rowsToUpsert.length > 0) {
+    await upsertSheetRowsByKey(
+      conn,
+      SHEET_TABS.CATEGORIES,
+      rowsToUpsert.map((c) => categoryRecordToRow(c, nowIso))
+    );
+  }
 
   if (legacyIdsToRemove.length > 0) {
     await deleteSheetRowsByKey(conn, SHEET_TABS.CATEGORIES, legacyIdsToRemove);
   }
 
-  const keptCustomCount = existingCategories.filter((c) => {
+  const keptExistingCount = existingCategories.filter((c) => {
     const id = (c.id || '').trim();
     if (!id) return false;
-    return !defaultIds.has(id.toLowerCase()) && !LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(id);
+    return !LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(id);
   }).length;
 
   return {
-    addedCount: missingDefaults.length,
-    totalCount: defaults.length + keptCustomCount,
+    addedCount: missingDefaults.length + upgradedExistingRows.length,
+    totalCount: keptExistingCount + missingDefaults.length,
   };
 }
 

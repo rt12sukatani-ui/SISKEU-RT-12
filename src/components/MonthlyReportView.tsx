@@ -43,7 +43,9 @@ import {
   isTransactionResubmitted,
   isTransactionUpdated,
   LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS,
+  normalizeCategoryGroupLabel,
   normalizeCoordinatorAccountId,
+  normalizeTransactionCategoryRecord,
   normalizeTransferAccount,
 } from '../utils/format';
 import {
@@ -69,27 +71,27 @@ interface RecapGroupDef {
 
 const INCOME_RECAP_GROUPS: RecapGroupDef[] = [
   {
-    groupLabel: 'PENERIMAAN',
+    groupLabel: 'Penerimaan',
     items: [
-      { key: 'iuran_rt', label: 'IURAN RT', categories: ['iuran_rt', 'iuran_bulanan'] },
+      { key: 'iuran_rt', label: 'Iuran RT', categories: ['iuran_rt', 'iuran_bulanan'] },
       {
         key: 'bunga_bank_terima',
-        label: 'BUNGA BANK, TERIMA',
+        label: 'Bunga Bank, Terima',
         categories: ['bunga_bank_terima', 'pdl_bunga_bank'],
       },
       {
         key: 'pinjaman_ke_pihak_lain',
-        label: 'PINJAMAN KE PIHAK LAIN',
+        label: 'Pinjaman ke Pihak Lain',
         categories: ['pinjaman_ke_pihak_lain', 'penerimaan_hutang'],
       },
       {
         key: 'pengembalian_pinjaman_terima',
-        label: 'PENGEMBALIAN PINJAMAN, TERIMA',
+        label: 'Pengembalian Pinjaman, Terima',
         categories: ['pengembalian_pinjaman_terima', 'pelunasan_piutang'],
       },
       {
         key: 'pendapatan_lainnya',
-        label: 'PENDAPATAN LAINNYA (bantuan pemerintah, sumbangan, urunan, dll)',
+        label: 'Pendapatan Lainnya',
         categories: [
           'pendapatan_lainnya',
           'bantuan_pemerintah',
@@ -110,11 +112,11 @@ const INCOME_RECAP_GROUPS: RecapGroupDef[] = [
 
 const EXPENSE_RECAP_GROUPS: RecapGroupDef[] = [
   {
-    groupLabel: 'RUTIN',
+    groupLabel: 'Rutin',
     items: [
       {
         key: 'biaya_operasional',
-        label: 'B. OPERASIONAL (transport, expedisi, perbaikan, konsumsi dll)',
+        label: 'Biaya Operasional',
         categories: [
           'biaya_operasional',
           'kebersihan_lingkungan',
@@ -132,47 +134,47 @@ const EXPENSE_RECAP_GROUPS: RecapGroupDef[] = [
       },
       {
         key: 'biaya_bank_pajak_denda',
-        label: 'BIAYA BANK/PAJAK/BUNGA BANK/DENDA, BAYAR',
+        label: 'Biaya Bank & Pajak',
         categories: ['biaya_bank_pajak_denda'],
       },
-      { key: 'gaji_thr', label: 'GAJI/THR', categories: ['gaji_thr'] },
-      { key: 'sampah', label: 'SAMPAH', categories: ['sampah'] },
+      { key: 'gaji_thr', label: 'Gaji / THR', categories: ['gaji_thr'] },
+      { key: 'sampah', label: 'Sampah', categories: ['sampah'] },
       {
         key: 'konsumsi',
-        label: 'KONSUMSI (air minum, gula, kopi)',
+        label: 'Konsumsi',
         categories: ['konsumsi'],
       },
       {
         key: 'listrik_pdam_internet',
-        label: 'LISTRIK/PDAM/INTERNET',
+        label: 'Listrik / PDAM / Internet',
         categories: ['listrik_pdam_internet', 'listrik', 'pdam', 'internet'],
       },
       {
         key: 'alat_tulis_fotocopy',
-        label: 'ALAT TULIS/FOTO COPY',
+        label: 'Alat Tulis / Fotokopi',
         categories: ['alat_tulis_fotocopy'],
       },
-      { key: 'iuran_rw', label: 'IURAN RW 20', categories: ['iuran_rw'] },
-      { key: 'fogging', label: 'FOGGING', categories: ['fogging'] },
-      { key: 'inventaris', label: 'INVENTARIS', categories: ['inventaris'] },
+      { key: 'iuran_rw', label: 'Iuran RW 20', categories: ['iuran_rw'] },
+      { key: 'fogging', label: 'Fogging', categories: ['fogging'] },
+      { key: 'inventaris', label: 'Inventaris', categories: ['inventaris'] },
       {
         key: 'pengeluaran_hutang',
-        label: 'HUTANG',
+        label: 'Hutang',
         categories: ['pengeluaran_hutang', 'pemberian_pinjaman'],
       },
       {
         key: 'bayar_hutang',
-        label: 'BAYAR HUTANG',
+        label: 'Bayar Hutang',
         categories: ['bayar_hutang', 'pembayaran_hutang'],
       },
     ],
   },
   {
-    groupLabel: 'KEGIATAN/INSIDENTIL',
+    groupLabel: 'Kegiatan / Insidentil',
     items: [
       {
         key: 'kegiatan_biaya_pelaksanaan',
-        label: 'biaya pelaksanaan',
+        label: 'Biaya Pelaksanaan',
         categories: [
           'kegiatan_biaya_pelaksanaan',
           'panitia_dasolin',
@@ -184,32 +186,32 @@ const EXPENSE_RECAP_GROUPS: RecapGroupDef[] = [
       },
       {
         key: 'kegiatan_biaya_bahan',
-        label: 'biaya bahan',
+        label: 'Biaya Bahan',
         categories: ['kegiatan_biaya_bahan'],
       },
       {
         key: 'kegiatan_biaya_alat',
-        label: 'biaya alat',
+        label: 'Biaya Alat',
         categories: ['kegiatan_biaya_alat'],
       },
       {
         key: 'kegiatan_transport',
-        label: 'transport',
+        label: 'Transport Kegiatan',
         categories: ['kegiatan_transport'],
       },
       {
         key: 'kegiatan_upah_honor',
-        label: 'upah/honor',
+        label: 'Upah / Honor',
         categories: ['kegiatan_upah_honor'],
       },
       {
         key: 'kegiatan_administrasi',
-        label: 'administrasi',
+        label: 'Administrasi',
         categories: ['kegiatan_administrasi'],
       },
       {
         key: 'kegiatan_atk_laporan',
-        label: 'atk/laporan',
+        label: 'ATK / Laporan',
         categories: ['kegiatan_atk_laporan'],
       },
     ],
@@ -501,26 +503,45 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
       base: RecapGroupDef[],
       type: 'income' | 'expense'
     ): RecapGroupDef[] => {
-      const relevant = categories.filter((c) => c.type === type && c.active !== false);
-      if (relevant.length === 0) return base;
+      const normalized = categories
+        .map((c) => normalizeTransactionCategoryRecord(c))
+        .filter((c) => c.type === type);
+      if (normalized.length === 0) return base;
 
+      const recordById = new Map(normalized.map((c) => [c.id, c]));
       const coveredIds = new Set<string>();
 
-      const merged: RecapGroupDef[] = base.map((grp) => ({
-        groupLabel: grp.groupLabel,
-        items: grp.items.map((item) => {
+      const merged: RecapGroupDef[] = base.map((grp) => {
+        const mappedItems = grp.items.map((item, idx) => {
           item.categories.forEach((cid) => coveredIds.add(cid));
-          return item;
-        }),
-      }));
+          const synced = recordById.get(item.key);
+          return {
+            item: {
+              ...item,
+              label: synced?.label || item.label,
+            },
+            sortOrder: synced ? synced.sortOrder : 1000 + idx,
+          };
+        });
+        mappedItems.sort((a, b) => a.sortOrder - b.sortOrder);
+        return {
+          groupLabel: grp.groupLabel,
+          items: mappedItems.map((entry) => entry.item),
+        };
+      });
 
-      for (const rec of relevant) {
+      const relevantActive = normalized
+        .filter((c) => c.active !== false)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+
+      for (const rec of relevantActive) {
         if (coveredIds.has(rec.id) || LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(rec.id)) {
           continue;
         }
         coveredIds.add(rec.id);
+        const targetGroupLabel = normalizeCategoryGroupLabel(rec.groupLabel || 'Kategori Tambahan');
         const targetGroup = merged.find(
-          (g) => g.groupLabel.toLowerCase() === (rec.groupLabel || '').toLowerCase()
+          (g) => g.groupLabel.toLowerCase() === targetGroupLabel.toLowerCase()
         );
         const newItem: RecapItemDef = {
           key: rec.id,
@@ -531,7 +552,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
           targetGroup.items.push(newItem);
         } else {
           merged.push({
-            groupLabel: rec.groupLabel || 'Kategori Tambahan',
+            groupLabel: targetGroupLabel,
             items: [newItem],
           });
         }
@@ -577,7 +598,10 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
   const recapCategoryDropdownGroups = useMemo(() => {
     const incomeGroups = buildCategoryGroupsFromRecords(categories, 'income');
     const expenseGroups = buildCategoryGroupsFromRecords(categories, 'expense');
-    const mergedMap = new Map<string, Array<{ value: string; label: string }>>();
+    const mergedMap = new Map<
+      string,
+      Array<{ value: string; label: string; description?: string }>
+    >();
     const seenValues = new Set<string>();
 
     const pushGroups = (groups: ReturnType<typeof buildCategoryGroupsFromRecords>) => {
@@ -596,7 +620,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({
           const val = String(item.id);
           if (seenValues.has(val)) continue;
           seenValues.add(val);
-          list.push({ value: val, label: item.label });
+          list.push({ value: val, label: item.label, description: item.description });
         }
         if (list.length > 0) {
           mergedMap.set(grp.groupLabel, list);

@@ -96,6 +96,7 @@ export interface TransactionCategoryRecord {
   type: TransactionType;
   groupLabel: string;
   label: string;
+  description?: string;
   showInResidentForm: boolean;
   active: boolean;
   sortOrder: number;

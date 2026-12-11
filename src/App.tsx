@@ -137,12 +137,14 @@ import {
   buildActivityRecordFromName,
   buildUpdatedFamilyStatusLog,
   calculateResidentLedger,
+  CANONICAL_CATEGORY_IDS,
   computeFinancialAccountSummaries,
   DEFAULT_FINANCIAL_ACCOUNT_RECORDS,
   formatMonthLabel,
   formatRupiah,
   getCategoryLabel,
   getCurrentYearMonth,
+  getDefaultTransactionCategoryRecords,
   getOpeningBalanceRecordId,
   getPaymentMethodLabel,
   getEffectiveFamilyStatusChangeMonth,
@@ -159,6 +161,7 @@ import {
   isTransactionCancelledOrRejected,
   isTransactionForResident,
   isTransactionOwnedByUser,
+  LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS,
   normalizeCustomTariffRule,
   normalizeFinancialAccountRecords,
   normalizeTransferAccount,
@@ -5621,7 +5624,7 @@ export default function App() {
       const newCategory: TransactionCategoryRecord = {
         id: newActivity.categoryId,
         type: 'income',
-        groupLabel: 'PENERIMAAN',
+        groupLabel: 'Penerimaan',
         label: newActivity.categoryLabel,
         showInResidentForm: true,
         active: true,
@@ -5716,6 +5719,113 @@ export default function App() {
         'Kegiatan Dihapus',
         `Kegiatan "${target.name}" beserta akun ${target.accountLabel}, kategori, & role ${target.positionLabel} telah dihapus.`
       );
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
+      else throw err;
+    } finally {
+      isMutatingRef.current = false;
+    }
+  };
+
+  const handleSaveCategories = async (
+    nextCategoriesInput: TransactionCategoryRecord[],
+    deletedIds: string[] = []
+  ) => {
+    if (!currentUser || !rbac.canManageFinanceConfig) {
+      throw new Error('Hanya Admin (Ketua RT) dan Bendahara yang berwenang mengatur Kategori Transaksi.');
+    }
+    const conn = requireActiveSheet();
+    if (!conn || !sheetInfo) return;
+
+    isMutatingRef.current = true;
+    try {
+      const nowIso = new Date().toISOString();
+      const deletedSet = new Set(deletedIds.map((id) => id.trim()).filter(Boolean));
+      const normalized = nextCategoriesInput
+        .filter((c) => c.id && !deletedSet.has(c.id))
+        .map((c, idx) => ({
+          ...c,
+          id: c.id.trim(),
+          label: c.label.trim(),
+          description: c.description?.trim() || undefined,
+          groupLabel: c.groupLabel.trim() || 'Lainnya',
+          sortOrder: idx + 1,
+        }));
+
+      const prevById = new Map(categories.map((c) => [c.id, c]));
+      const changedRows: TransactionCategoryRecord[] = [];
+      for (const nextRec of normalized) {
+        const prev = prevById.get(nextRec.id);
+        if (
+          !prev ||
+          prev.label !== nextRec.label ||
+          (prev.description || '') !== (nextRec.description || '') ||
+          prev.groupLabel !== nextRec.groupLabel ||
+          prev.type !== nextRec.type ||
+          prev.showInResidentForm !== nextRec.showInResidentForm ||
+          prev.active !== nextRec.active ||
+          Number(prev.sortOrder) !== Number(nextRec.sortOrder)
+        ) {
+          changedRows.push({ ...nextRec, updatedAt: nowIso });
+        }
+      }
+
+      if (changedRows.length > 0) {
+        await upsertSheetRowsByKey(
+          conn,
+          SHEET_TABS.CATEGORIES,
+          changedRows.map((c) => categoryRecordToRow(c, nowIso))
+        );
+      }
+      if (deletedIds.length > 0) {
+        await deleteSheetRowsByKey(conn, SHEET_TABS.CATEGORIES, deletedIds);
+      }
+
+      syncCategoryLabelRegistry(normalized);
+      setCategories(normalized);
+      await refreshSpreadsheetData(conn, true);
+    } catch (err) {
+      if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
+      else throw err;
+    } finally {
+      isMutatingRef.current = false;
+    }
+  };
+
+  const handleResetDefaultCategories = async () => {
+    if (!currentUser || !rbac.canManageFinanceConfig) {
+      throw new Error('Hanya Admin (Ketua RT) dan Bendahara yang berwenang mengatur ulang Kategori Transaksi.');
+    }
+    const conn = requireActiveSheet();
+    if (!conn || !sheetInfo) return;
+
+    isMutatingRef.current = true;
+    try {
+      const nowIso = new Date().toISOString();
+      const defaults = getDefaultTransactionCategoryRecords(nowIso);
+      const customKept = categories
+        .filter(
+          (c) =>
+            c.id &&
+            !CANONICAL_CATEGORY_IDS.has(c.id) &&
+            !LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(c.id)
+        )
+        .map((c, idx) => ({
+          ...c,
+          sortOrder: defaults.length + idx + 1,
+          updatedAt: nowIso,
+        }));
+      const nextAll = [...defaults, ...customKept];
+
+      await upsertSheetRowsByKey(
+        conn,
+        SHEET_TABS.CATEGORIES,
+        nextAll.map((c) => categoryRecordToRow(c, nowIso))
+      );
+
+      syncCategoryLabelRegistry(nextAll);
+      setCategories(nextAll);
+      await refreshSpreadsheetData(conn, true);
     } catch (err) {
       if (err instanceof SheetsAuthExpiredError) handleExpiredToken();
       else throw err;
@@ -6896,6 +7006,7 @@ export default function App() {
                 rtSettings={rtSettings}
                 financialAccounts={financialAccounts}
                 activities={activities}
+                categories={categories}
                 transactions={mergedTransactions}
                 bannerSlides={bannerSlides}
                 registryCount={registryEntries.length}
@@ -6906,6 +7017,8 @@ export default function App() {
                 onDeleteFinancialAccount={handleDeleteFinancialAccount}
                 onAddActivity={handleAddActivity}
                 onDeleteActivity={handleDeleteActivity}
+                onSaveCategories={handleSaveCategories}
+                onResetDefaultCategories={handleResetDefaultCategories}
                 onAddBannerSlide={handleAddBannerSlide}
                 onUpdateBannerSlide={handleUpdateBannerSlide}
                 onMoveBannerSlide={handleMoveBannerSlide}

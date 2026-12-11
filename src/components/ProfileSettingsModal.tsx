@@ -20,8 +20,10 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sun,
+  Tags,
   Trash2,
   Unlink,
   Upload,
@@ -41,21 +43,28 @@ import type {
   ResidentStatus,
   RtSettings,
   SheetDbInfo,
+  TransactionCategoryRecord,
 } from '../types';
 import {
+  CANONICAL_CATEGORY_IDS,
   computeFinancialAccountSummaries,
+  CORE_LOCKED_CATEGORY_IDS,
   FAMILY_STATUS_LABELS,
   formatMonthLabel,
   formatNominalInput,
   formatRupiah,
   getCurrentYearMonth,
+  getDefaultTransactionCategoryRecords,
   getEffectiveFamilyStatusChangeMonth,
   getRequiredTariff,
   isBrowserPushEnabled,
+  LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS,
+  normalizeTransactionCategoryRecord,
   parseFamilyStatusLog,
   parseNominalInput,
   requestBrowserPushPermission,
   setBrowserPushEnabled,
+  slugifyIdentifier,
 } from '../utils/format';
 import { getPositionDescription, RBAC_PERMISSION_META } from '../utils/rbac';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
@@ -76,6 +85,7 @@ interface ProfileSettingsModalProps {
   rtSettings: RtSettings;
   financialAccounts?: FinancialAccountRecord[];
   activities?: ActivityRecord[];
+  categories?: TransactionCategoryRecord[];
   transactions?: KasTransaction[];
   bannerSlides?: BannerSlide[];
   registryCount?: number;
@@ -94,6 +104,11 @@ interface ProfileSettingsModalProps {
   onDeleteFinancialAccount?: (accountId: string) => Promise<void>;
   onAddActivity?: (data: { name: string }) => Promise<void>;
   onDeleteActivity?: (activityId: string) => Promise<void>;
+  onSaveCategories?: (
+    nextCategories: TransactionCategoryRecord[],
+    deletedIds?: string[]
+  ) => Promise<void>;
+  onResetDefaultCategories?: () => Promise<void>;
   onAddBannerSlide?: (data: {
     title: string;
     subtitle: string;
@@ -145,6 +160,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   rtSettings,
   financialAccounts = [],
   activities = [],
+  categories = [],
   transactions = [],
   bannerSlides = [],
   registryCount = 0,
@@ -155,6 +171,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   onDeleteFinancialAccount,
   onAddActivity,
   onDeleteActivity,
+  onSaveCategories,
+  onResetDefaultCategories,
   onAddBannerSlide,
   onUpdateBannerSlide,
   onMoveBannerSlide,
@@ -186,6 +204,55 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [newActivityName, setNewActivityName] = useState('');
   const [activityBusy, setActivityBusy] = useState(false);
   const [activityError, setActivityError] = useState<string | null>(null);
+
+  // Admin & Bendahara: Kelola Kategori Transaksi
+  const [activeCatType, setActiveCatType] = useState<'income' | 'expense'>('income');
+  const [catBusy, setCatBusy] = useState(false);
+  const [catError, setCatError] = useState<string | null>(null);
+  const [newCatOpen, setNewCatOpen] = useState(false);
+  const [newCatLabel, setNewCatLabel] = useState('');
+  const [newCatDesc, setNewCatDesc] = useState('');
+  const [newCatGroup, setNewCatGroup] = useState('Penerimaan');
+  const [newCatShowInResident, setNewCatShowInResident] = useState(false);
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [editCatLabel, setEditCatLabel] = useState('');
+  const [editCatDesc, setEditCatDesc] = useState('');
+  const [editCatGroup, setEditCatGroup] = useState('');
+  const [editCatShowInResident, setEditCatShowInResident] = useState(false);
+  const [confirmResetCats, setConfirmResetCats] = useState(false);
+
+  const workingCategories = useMemo(() => {
+    const base =
+      categories.length > 0
+        ? categories.map((c) => normalizeTransactionCategoryRecord(c))
+        : getDefaultTransactionCategoryRecords();
+    return base
+      .filter((c) => c.id && !LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(c.id))
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, 'id'));
+  }, [categories]);
+
+  const usedCategoryIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of transactions) {
+      if (tx.category) set.add(String(tx.category));
+    }
+    return set;
+  }, [transactions]);
+
+  const activityCategoryIds = useMemo(
+    () => new Set(activities.map((a) => a.categoryId).filter(Boolean)),
+    [activities]
+  );
+
+  const incomeCategories = useMemo(
+    () => workingCategories.filter((c) => c.type === 'income'),
+    [workingCategories]
+  );
+  const expenseCategories = useMemo(
+    () => workingCategories.filter((c) => c.type === 'expense'),
+    [workingCategories]
+  );
+  const activeCategoryList = activeCatType === 'income' ? incomeCategories : expenseCategories;
 
   const accountSummaries = useMemo(
     () => computeFinancialAccountSummaries(transactions, financialAccounts, activities),
@@ -1197,6 +1264,597 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   Belum ada kegiatan terdaftar. Tambahkan kegiatan baru di atas (misal: ARISAN) untuk otomatis membuat akun keuangan, kategori penerimaan, dan role Koordinatornya.
                 </p>
               )}
+            </div>
+          )}
+
+          {rbac.canManageFinanceConfig && onSaveCategories && (
+            <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2 text-emerald-700 dark:text-emerald-400 min-w-0 flex-1">
+                  <Tags className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Kelola Kategori Transaksi (Admin &amp; Bendahara)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Atur nama singkat (Title Case), keterangan tambahan di dalam menu dropdown, urutan tampil, atau aktif/nonaktifkan kategori tanpa merusak riwayat transaksi.
+                    </p>
+                  </div>
+                </div>
+                {onResetDefaultCategories && (
+                  <div className="shrink-0">
+                    {!confirmResetCats ? (
+                      <button
+                        type="button"
+                        disabled={catBusy}
+                        onClick={() => setConfirmResetCats(true)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Reset Bawaan</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={catBusy}
+                          onClick={async () => {
+                            setCatError(null);
+                            setCatBusy(true);
+                            try {
+                              await onResetDefaultCategories();
+                              setConfirmResetCats(false);
+                              setEditingCatId(null);
+                              showSettingsPopup(
+                                'Kategori Bawaan Dipulihkan',
+                                'Nama singkat, keterangan, dan urutan kategori standar berhasil dipulihkan.'
+                              );
+                            } catch (err) {
+                              const msg =
+                                err instanceof Error ? err.message : 'Gagal memulihkan kategori bawaan.';
+                              setCatError(msg);
+                              showSettingsPopup('Gagal Reset Kategori', msg, 'error');
+                            } finally {
+                              setCatBusy(false);
+                            }
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Ya, Reset
+                        </button>
+                        <button
+                          type="button"
+                          disabled={catBusy}
+                          onClick={() => setConfirmResetCats(false)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {catError && (
+                <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
+                  {catError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveCatType('income');
+                      setNewCatGroup('Penerimaan');
+                      setNewCatShowInResident(false);
+                      setEditingCatId(null);
+                      setCatError(null);
+                    }}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      activeCatType === 'income'
+                        ? 'bg-emerald-700 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Penerimaan ({incomeCategories.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveCatType('expense');
+                      setNewCatGroup('Rutin');
+                      setNewCatShowInResident(false);
+                      setEditingCatId(null);
+                      setCatError(null);
+                    }}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      activeCatType === 'expense'
+                        ? 'bg-rose-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Pengeluaran ({expenseCategories.length})
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewCatOpen((prev) => !prev);
+                    setCatError(null);
+                    setNewCatGroup(activeCatType === 'income' ? 'Penerimaan' : 'Rutin');
+                  }}
+                  className="min-h-[36px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{newCatOpen ? 'Tutup Form' : 'Tambah Kategori'}</span>
+                </button>
+              </div>
+
+              {newCatOpen && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setCatError(null);
+                    const cleanLabel = newCatLabel.trim();
+                    if (!cleanLabel) {
+                      setCatError('Nama singkat kategori wajib diisi.');
+                      return;
+                    }
+                    if (
+                      workingCategories.some(
+                        (c) =>
+                          c.type === activeCatType &&
+                          c.label.trim().toLowerCase() === cleanLabel.toLowerCase()
+                      )
+                    ) {
+                      setCatError(`Kategori "${cleanLabel}" sudah ada.`);
+                      return;
+                    }
+                    const baseSlug = slugifyIdentifier(cleanLabel) || `kat_${Date.now()}`;
+                    const existingIds = new Set(workingCategories.map((c) => c.id));
+                    let nextId = baseSlug;
+                    let suffix = 2;
+                    while (
+                      existingIds.has(nextId) ||
+                      CANONICAL_CATEGORY_IDS.has(nextId) ||
+                      LEGACY_DROPDOWN_EXCLUDED_CATEGORY_IDS.has(nextId)
+                    ) {
+                      nextId = `${baseSlug}_${suffix++}`;
+                    }
+                    const cleanGroup =
+                      newCatGroup.trim() || (activeCatType === 'income' ? 'Penerimaan' : 'Rutin');
+                    const newRecord: TransactionCategoryRecord = {
+                      id: nextId,
+                      type: activeCatType,
+                      groupLabel: cleanGroup,
+                      label: cleanLabel,
+                      description: newCatDesc.trim() || undefined,
+                      showInResidentForm: activeCatType === 'income' ? newCatShowInResident : false,
+                      active: true,
+                      sortOrder: workingCategories.length + 1,
+                    };
+                    setCatBusy(true);
+                    try {
+                      await onSaveCategories([...workingCategories, newRecord]);
+                      setNewCatLabel('');
+                      setNewCatDesc('');
+                      setNewCatShowInResident(false);
+                      setNewCatOpen(false);
+                      showSettingsPopup(
+                        'Kategori Ditambahkan',
+                        `Kategori "${cleanLabel}" berhasil ditambahkan ke daftar ${
+                          activeCatType === 'income' ? 'Penerimaan' : 'Pengeluaran'
+                        }.`
+                      );
+                    } catch (err) {
+                      const msg =
+                        err instanceof Error ? err.message : 'Gagal menambahkan kategori baru.';
+                      setCatError(msg);
+                      showSettingsPopup('Gagal Menambah Kategori', msg, 'error');
+                    } finally {
+                      setCatBusy(false);
+                    }
+                  }}
+                  className="rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Nama Singkat Kategori
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={48}
+                        required
+                        value={newCatLabel}
+                        onChange={(e) => {
+                          setNewCatLabel(e.target.value);
+                          setCatError(null);
+                        }}
+                        placeholder="Misal: Keamanan Lingkungan"
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Kelompok Menu
+                      </label>
+                      {activeCatType === 'income' ? (
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={newCatGroup}
+                          onChange={(e) => setNewCatGroup(e.target.value)}
+                          placeholder="Penerimaan"
+                          className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                        />
+                      ) : (
+                        <DownwardSelect
+                          value={newCatGroup}
+                          ariaLabel="Kelompok Menu Kategori"
+                          onChange={setNewCatGroup}
+                          options={[
+                            { value: 'Rutin', label: 'Rutin' },
+                            { value: 'Kegiatan / Insidentil', label: 'Kegiatan / Insidentil' },
+                          ]}
+                          className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                        />
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Keterangan Tambahan (Opsional · tampil saat dropdown dibuka)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={140}
+                      value={newCatDesc}
+                      onChange={(e) => setNewCatDesc(e.target.value)}
+                      placeholder="Contoh: Biaya ronda, lampu jalan, atau perlengkapan pos"
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                    />
+                  </div>
+                  {activeCatType === 'income' && (
+                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={newCatShowInResident}
+                        onChange={(e) => setNewCatShowInResident(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>Tampilkan kategori ini di form Bayar Iuran warga</span>
+                    </label>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <CancelButton
+                      onClick={() => {
+                        setNewCatOpen(false);
+                        setCatError(null);
+                      }}
+                    >
+                      Batal
+                    </CancelButton>
+                    <button
+                      type="submit"
+                      disabled={catBusy || !newCatLabel.trim()}
+                      className="min-h-[38px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      {catBusy ? 'Menyimpan...' : 'Simpan Kategori'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                {activeCategoryList.map((cat, idx) => {
+                  const isLockedCore = CORE_LOCKED_CATEGORY_IDS.has(cat.id);
+                  const isCanonical = CANONICAL_CATEGORY_IDS.has(cat.id);
+                  const isUsedInTx = usedCategoryIds.has(cat.id);
+                  const isLinkedActivity = activityCategoryIds.has(cat.id);
+                  const canDelete = !isLockedCore && !isCanonical && !isUsedInTx && !isLinkedActivity;
+                  const isEditingThis = editingCatId === cat.id;
+
+                  const moveWithinType = async (direction: 'up' | 'down') => {
+                    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+                    if (swapIdx < 0 || swapIdx >= activeCategoryList.length) return;
+                    const reorderedTypeList = [...activeCategoryList];
+                    const [moved] = reorderedTypeList.splice(idx, 1);
+                    reorderedTypeList.splice(swapIdx, 0, moved);
+                    const nextAll =
+                      activeCatType === 'income'
+                        ? [...reorderedTypeList, ...expenseCategories]
+                        : [...incomeCategories, ...reorderedTypeList];
+                    setCatError(null);
+                    setCatBusy(true);
+                    try {
+                      await onSaveCategories(nextAll);
+                    } catch (err) {
+                      const msg =
+                        err instanceof Error ? err.message : 'Gagal mengubah urutan kategori.';
+                      setCatError(msg);
+                    } finally {
+                      setCatBusy(false);
+                    }
+                  };
+
+                  if (isEditingThis) {
+                    return (
+                      <form
+                        key={cat.id}
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          setCatError(null);
+                          const cleanLabel = editCatLabel.trim();
+                          if (!cleanLabel) {
+                            setCatError('Nama singkat kategori tidak boleh kosong.');
+                            return;
+                          }
+                          const nextAll = workingCategories.map((c) =>
+                            c.id === cat.id
+                              ? {
+                                  ...c,
+                                  label: cleanLabel,
+                                  description: editCatDesc.trim() || undefined,
+                                  groupLabel: editCatGroup.trim() || c.groupLabel,
+                                  showInResidentForm:
+                                    c.type === 'income' ? editCatShowInResident : false,
+                                }
+                              : c
+                          );
+                          setCatBusy(true);
+                          try {
+                            await onSaveCategories(nextAll);
+                            setEditingCatId(null);
+                            showSettingsPopup(
+                              'Kategori Diperbarui',
+                              `Perubahan pada kategori "${cleanLabel}" berhasil disimpan.`
+                            );
+                          } catch (err) {
+                            const msg =
+                              err instanceof Error ? err.message : 'Gagal menyimpan perubahan kategori.';
+                            setCatError(msg);
+                            showSettingsPopup('Gagal Menyimpan Kategori', msg, 'error');
+                          } finally {
+                            setCatBusy(false);
+                          }
+                        }}
+                        className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/25 p-3 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Nama Singkat
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={48}
+                              required
+                              value={editCatLabel}
+                              onChange={(e) => setEditCatLabel(e.target.value)}
+                              className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Kelompok Menu
+                            </label>
+                            {cat.type === 'income' ? (
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={editCatGroup}
+                                onChange={(e) => setEditCatGroup(e.target.value)}
+                                className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                              />
+                            ) : (
+                              <DownwardSelect
+                                value={editCatGroup}
+                                ariaLabel="Edit Kelompok Menu"
+                                onChange={setEditCatGroup}
+                                options={[
+                                  { value: 'Rutin', label: 'Rutin' },
+                                  { value: 'Kegiatan / Insidentil', label: 'Kegiatan / Insidentil' },
+                                ]}
+                                className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                              />
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Keterangan Tambahan (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={140}
+                            value={editCatDesc}
+                            onChange={(e) => setEditCatDesc(e.target.value)}
+                            placeholder="Kosongkan jika tidak perlu keterangan tambahan"
+                            className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs sm:text-sm"
+                          />
+                        </div>
+                        {cat.type === 'income' && (
+                          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={editCatShowInResident}
+                              disabled={isLockedCore}
+                              onChange={(e) => setEditCatShowInResident(e.target.checked)}
+                              className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <span>Tampil di form Bayar Iuran warga</span>
+                          </label>
+                        )}
+                        <div className="flex justify-end gap-2">
+                          <CancelButton onClick={() => setEditingCatId(null)}>Batal</CancelButton>
+                          <button
+                            type="submit"
+                            disabled={catBusy || !editCatLabel.trim()}
+                            className="min-h-[34px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{catBusy ? 'Menyimpan...' : 'Simpan'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={cat.id}
+                      className={`rounded-xl border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-colors ${
+                        cat.active
+                          ? 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40'
+                          : 'border-slate-200/70 dark:border-slate-800/60 bg-slate-50/80 dark:bg-slate-900/50 opacity-75'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-mono-num text-slate-400 dark:text-slate-500 w-5 shrink-0">
+                            {idx + 1}.
+                          </span>
+                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {cat.label}
+                          </span>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            {cat.groupLabel}
+                          </span>
+                          {cat.type === 'income' && cat.showInResidentForm && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                              Menu Warga
+                            </span>
+                          )}
+                          {!cat.active && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                              Nonaktif
+                            </span>
+                          )}
+                        </div>
+                        {cat.description && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-6 break-words">
+                            {cat.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 shrink-0 pl-6 sm:pl-0">
+                        <button
+                          type="button"
+                          disabled={catBusy || idx === 0}
+                          onClick={() => void moveWithinType('up')}
+                          title="Geser ke atas"
+                          className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={catBusy || idx === activeCategoryList.length - 1}
+                          onClick={() => void moveWithinType('down')}
+                          title="Geser ke bawah"
+                          className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={catBusy}
+                          onClick={() => {
+                            setEditingCatId(cat.id);
+                            setEditCatLabel(cat.label);
+                            setEditCatDesc(cat.description || '');
+                            setEditCatGroup(cat.groupLabel);
+                            setEditCatShowInResident(cat.showInResidentForm);
+                            setCatError(null);
+                          }}
+                          title="Edit nama & keterangan"
+                          className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={catBusy || isLockedCore}
+                          title={
+                            isLockedCore
+                              ? 'Kategori Iuran RT wajib aktif'
+                              : cat.active
+                              ? 'Nonaktifkan dari dropdown input baru'
+                              : 'Aktifkan kembali di dropdown'
+                          }
+                          onClick={async () => {
+                            if (isLockedCore) return;
+                            setCatError(null);
+                            setCatBusy(true);
+                            try {
+                              const nextAll = workingCategories.map((c) =>
+                                c.id === cat.id ? { ...c, active: !c.active } : c
+                              );
+                              await onSaveCategories(nextAll);
+                            } catch (err) {
+                              const msg =
+                                err instanceof Error ? err.message : 'Gagal mengubah status kategori.';
+                              setCatError(msg);
+                            } finally {
+                              setCatBusy(false);
+                            }
+                          }}
+                          className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                            cat.active
+                              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/70'
+                              : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
+                          }`}
+                        >
+                          {cat.active ? 'Aktif' : 'Nonaktif'}
+                        </button>
+                        {!isCanonical && !isLockedCore && (
+                          <button
+                            type="button"
+                            disabled={catBusy || !canDelete}
+                            title={
+                              canDelete
+                                ? `Hapus kategori ${cat.label}`
+                                : isLinkedActivity
+                                ? 'Terhubung ke Kegiatan — hapus melalui menu Kelola Kegiatan'
+                                : 'Kategori sudah dipakai di transaksi — gunakan Nonaktif sebagai gantinya'
+                            }
+                            onClick={async () => {
+                              if (!canDelete) return;
+                              setCatError(null);
+                              setCatBusy(true);
+                              try {
+                                const nextAll = workingCategories.filter((c) => c.id !== cat.id);
+                                await onSaveCategories(nextAll, [cat.id]);
+                                showSettingsPopup(
+                                  'Kategori Dihapus',
+                                  `Kategori "${cat.label}" telah dihapus.`
+                                );
+                              } catch (err) {
+                                const msg =
+                                  err instanceof Error ? err.message : 'Gagal menghapus kategori.';
+                                setCatError(msg);
+                                showSettingsPopup('Gagal Menghapus Kategori', msg, 'error');
+                              } finally {
+                                setCatBusy(false);
+                              }
+                            }}
+                            className="w-8 h-8 rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-35 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 

@@ -287,7 +287,7 @@ export function isCategoryAllowedForCoordinator(
     if (otherMeta.keywords.some((kw) => hay.includes(kw))) return false;
   }
 
-  if (groupUpper === 'KEGIATAN/INSIDENTIL') return true;
+  if (groupUpper.includes('KEGIATAN')) return true;
   if (meta.relatedCategoryIds.includes(category.id)) return true;
   if (meta.keywords.some((kw) => hay.includes(kw))) return true;
   return false;
